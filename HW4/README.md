@@ -122,22 +122,12 @@ insmod btnled.ko
              devm_clk_get()                                   → fclk0（來自 clocks）
 ```
 
-`btnled.c` 中對應的程式：
+`btnled.c` 以 `of_match_table` 宣告可配對的字串（[第 315～326 行](src/btnled.c#L315-L326)）：
 
 ```c
 static const struct of_device_id btnled_of_match[] = {
 	{ .compatible = "nkust,btn-led-ctrl-1.0" },     // 與 device tree 節點相同
 	{ }
-};
-MODULE_DEVICE_TABLE(of, btnled_of_match);
-
-static struct platform_driver btnled_driver = {
-	.probe  = btnled_probe,
-	.remove = btnled_remove,
-	.driver = {
-		.name           = "btnled",
-		.of_match_table = btnled_of_match,
-	},
 };
 ```
 
@@ -155,14 +145,8 @@ HW3 的 `ego.dtb` 將此節點設為 `compatible = "generic-uio"`，且 kernel �
 python make_hw4_dtb.py ../../HW3/sd/ego.dtb ../sd/hw4.dtb
 ```
 
-### 上板確認
-
-| 指令 | 結果 | 說明 |
-|---|---|---|
-| `cat /proc/device-tree/amba_pl/btn_led_ctrl@43c00000/compatible` | `nkust,btn-led-ctrl-1.0` | kernel 讀到的是 `hw4.dtb` |
-| `ls /dev/uio*` | 不存在 | generic-uio 沒有綁定此節點 |
-| `insmod btnled.ko` 後的 `dmesg` | `btnled 43c00000.btn_led_ctrl: ... regs 0x43c00000, irq 48` | probe 成功，位址與 IRQ 都來自 device tree |
-| `grep btnled /proc/interrupts` | `48: ... GIC-0  61 Level  btnled` | Linux IRQ 48 對應 GIC ID 61、準位觸發，與 `interrupts` 屬性一致 |
+上板時 `/proc/device-tree/amba_pl/btn_led_ctrl@43c00000/compatible` 讀到 `nkust,btn-led-ctrl-1.0`、`/dev/uio0` 不存在，
+表示 kernel 使用的是 `hw4.dtb`；probe 取得的位址與 IRQ 見[驗證結果](#驗證結果)的 `dmesg` 與 `/proc/interrupts`。
 
 ## 驅動程式內部說明
 
@@ -263,7 +247,7 @@ GIC 的設定（優先權、觸發方式、致能）由 kernel 依 device tree �
 |---|---|
 | kernel 原始碼 | https://github.com/Digilent/linux-digilent ，commit `1496c680c6df2e3911feed13aa9663a851bf30e9`（Digilent Petalinux-Zybo-Z7-20 v2017.4 BSP 的 `project-spec/configs/config` 所指定的版本） |
 | 組態檔 | 板上 kernel 啟用 `CONFIG_IKCONFIG`，組態以 gzip 格式內嵌於 zImage，以 `extract_config.py` 取出 |
-| 交叉編譯器 | Ubuntu 22.04 的 `gcc-9-arm-linux-gnueabihf`（板上 kernel 以 Linaro GCC 6.2 編譯，該版本已無法下載；4.9 版 kernel 搭配較新的 gcc 會編譯失敗，故固定使用 gcc-9） |
+| 交叉編譯器 | Ubuntu 22.04 的 `gcc-9-arm-linux-gnueabihf`（原本的 Linaro GCC 6.2 已無法下載，更新版的 gcc 無法編譯 4.9 版 kernel） |
 
 在 WSL（Ubuntu 22.04）中：
 
@@ -274,11 +258,8 @@ cd ../src
 PATH=~/hw4/bin:$PATH make       # 產生 btnled.ko 與 btnled_app
 ```
 
-驗證：自行編譯的 `vmlinux` 中 `__kcrctab`（4565 個 CRC）與 `__kcrctab_gpl`（3918 個）兩個 section，在板上 zImage
-解壓縮後的 kernel 中均可找到完全相同的資料，表示所有匯出符號的 CRC 一致；`modinfo btnled.ko` 的 `vermagic`
-與板上 `uname -r` 相符。
-
-`btnled_app` 採靜態連結（`-static`）：編譯主機的 glibc（2.35）比板上 rootfs 的版本新，動態連結的執行檔在板上會找不到新版符號。
+自行編譯的 kernel 與板上 kernel 的符號 CRC 表（`__kcrctab`、`__kcrctab_gpl`）完全相同，`vermagic` 也與板上 `uname -r` 相符。
+`btnled_app` 採靜態連結（`-static`），因為編譯主機的 glibc 比板上 rootfs 新。
 
 ## 上板驗證
 
@@ -289,13 +270,7 @@ PATH=~/hw4/bin:$PATH make       # 產生 btnled.ko 與 btnled_app
    boot_hw4=fatload mmc 0 0x10000000 image.ub && fatload mmc 0 0x1F000000 hw4.dtb && bootm 0x10000000:kernel@0 0x10000000:ramdisk@0 0x1F000000
    ```
 
-   檔案可用讀卡機複製，或在開發板執行 Linux 時，以 [`tools/serial_send.py`](tools/serial_send.py) 透過 COM4 直接寫入 SD 卡
-   （板上 busybox 沒有 `base64`，改以 uuencode 編碼、perl `unpack("u")` 解碼，傳送後比對 MD5）：
-
-   ```
-   python serial_send.py ../sd/hw4.dtb /run/media/mmcblk0p1/hw4.dtb ../sd/uEnv.txt /run/media/mmcblk0p1/uEnv.txt ^
-                         ../src/btnled.ko /run/media/mmcblk0p1/btnled.ko ../src/btnled_app /run/media/mmcblk0p1/btnled_app
-   ```
+   檔案可用讀卡機複製，或在開發板執行 Linux 時以 [`tools/serial_send.py`](tools/serial_send.py) 透過 COM4 直接寫入 SD 卡（傳送後比對 MD5）。
 
 2. 開機（SW8 設為 SD 開機，同 HW3），SD 卡掛載於 `/run/media/mmcblk0p1`：
 
@@ -374,17 +349,4 @@ ls: /dev/btnled: No such file or directory
 root@Zybo-Z7-20:/run/media/mmcblk0p1# ./btnled_app info; echo exit=$?
 open /dev/btnled: No such file or directory（driver 載入了嗎？insmod btnled.ko）
 exit=1
-```
-
-## 目錄
-
-```
-HW4/
-├─ README.md
-├─ src/       btnled.c、btnled.h、btnled_app.c、Makefile、btnled.ko、btnled_app
-├─ dts/       make_hw4_dtb.py、hw4.dts
-├─ sd/        hw4.dtb、uEnv.txt
-├─ kernel/    build_kernel.sh、extract_config.py、config-4.9.0-xilinx-v2017.4
-├─ tools/     serial_send.py、hw4_test.py
-└─ log/       hw4_test.txt
 ```
