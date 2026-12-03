@@ -339,7 +339,8 @@ root@Zybo-Z7-20:/run/media/mmcblk0p1# grep btnled /proc/interrupts
  48:          8          0     GIC-0  61 Level     btnled
 ```
 
-rmmod 之後 `/dev/btnled` 消失，應用程式無法開啟裝置：
+<details>
+<summary>rmmod 之後：<code>/dev/btnled</code> 消失，應用程式預期失敗（點開查看）</summary>
 
 ```
 root@Zybo-Z7-20:/run/media/mmcblk0p1# rmmod btnled
@@ -350,3 +351,5 @@ root@Zybo-Z7-20:/run/media/mmcblk0p1# ./btnled_app info; echo exit=$?
 open /dev/btnled: No such file or directory（driver 載入了嗎？insmod btnled.ko）
 exit=1
 ```
+
+</details>
