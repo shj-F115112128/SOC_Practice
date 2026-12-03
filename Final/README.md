@@ -50,7 +50,7 @@
 ## 系統架構
 
 ```
-SD 卡（左圖、右圖）→ Linux 應用程式 → DDR
+Pcam（MIPI，即時拍攝）或 SD 卡資料集（左圖、右圖）→ Linux 應用程式 → DDR
                                        │ AXI4（HP 埠）
   ┌────────────────────────────────────┴──────────────────────────────────────┐
   │ PL：stereo_ip                                                              │
@@ -67,7 +67,7 @@ DDR（視差圖）← Linux 驅動程式 ← 應用程式存成深度圖
 
 ### 運算核心 `stereo_core`
 
-輸入、輸出皆為 valid / ready 交握的像素串流，每 clk 處理一對左右像素：
+輸入、輸出皆為 AXI4-Stream：輸入 `tdata` 低 8 bit 為左像素、高 8 bit 為右像素，輸出 `tdata` 為視差；`tuser` 標示一張影像的第一個像素，`tlast` 標示每列最後一個像素。輸入的 `tuser`、`tlast` 位置與設定的寬高不符時，`sync_err` 拉高。每 clk 處理一對左右像素：
 
 | 級 | 模組 | 延遲 | 說明 |
 |---|---|---|---|
@@ -143,10 +143,11 @@ vivado -mode batch -source synth_core.tcl -tclargs 64 6.667   # D = 64、150 MHz
 | PingPong 緩衝器 | 完成 |
 | AXI4 讀取（含左右讀取排程）與 AXI 記憶體模型 | 完成（模擬） |
 | AXI4 寫入、AXI4-Lite Slave、PPA 計數器 | 進行中 |
-| UVC 攝影機驅動程式模組（`uvcvideo.ko`、`videobuf2-vmalloc.ko`） | 已編譯，未上板 |
+| UVC 攝影機驅動程式模組（`uvcvideo.ko`、`videobuf2-vmalloc.ko`，USB 攝影機備用） | 已編譯，未上板 |
 | 代價聚合 RTL | 未開始 |
 | Block Design、Linux 驅動程式與應用程式、上板驗證 | 未開始 |
-| 雙 USB 攝影機（UVC）同時擷取、按鈕快門、Ethernet（IP / mask / gateway） | 未開始 |
+| Pcam 按鈕快門擷取（平移拍攝左右圖）、測距 | 未開始 |
+| 結果輸出：UART（距離）、SD（深度圖）、HDMI、Ethernet（設定 IP / mask / gateway，以 TCP 傳送到電腦） | 未開始 |
 | 技術文件（Specifications、Breakdown、Design、Verification）、PPA 分析 | 未開始 |
 
 ## 檔案

@@ -1,7 +1,8 @@
 -- stereo_core 整張影像測試
 --   IN_FILE：第一行 W H，之後 W*H 行「L R」；EXP_FILE：W*H 行期待視差（Python golden model 產生）
 --   STALL = true 時，輸入端隨機空拍、輸出端隨機不收（out_ready = 0），測試握手與 FIFO
---   檢查：每個輸出與期待值相同、輸出個數 = W*H、done 在最後一個輸出後出現
+--   介面為 AXI4-Stream：輸入送 tuser（第一個像素）、tlast（每列最後一個像素）
+--   檢查：每個輸出與期待值相同、輸出 tuser / tlast 位置正確、輸出個數 = W*H、done 在最後一個輸出後出現、sync_err = 0
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -34,6 +35,10 @@ architecture sim of tb_stereo_core is
   signal out_valid : std_logic;
   signal out_ready : std_logic := '0';
   signal out_disp  : std_logic_vector(7 downto 0);
+  signal in_tuser, in_tlast   : std_logic := '0';
+  signal out_tuser, out_tlast : std_logic;
+  signal in_tdata  : std_logic_vector(15 downto 0);
+  signal sync_err  : std_logic;
 
   signal n_pix     : natural := 0;
   signal hdr_ok    : boolean := false;
@@ -43,14 +48,17 @@ begin
 
   dut : entity work.stereo_core
     generic map (D => D, MAX_W => 1280)
-    port map (clk, rst, start, width, height, busy, done,
-              in_valid, in_ready, in_l, in_r, out_valid, out_ready, out_disp);
+    port map (clk, rst, start, width, height, busy, done, sync_err,
+              in_valid, in_ready, in_tdata, in_tuser, in_tlast,
+              out_valid, out_ready, out_disp, out_tuser, out_tlast);
+  in_tdata <= in_r & in_l;
 
   -- 輸入端
   drive : process
     file f       : text open read_mode is IN_FILE;
     variable l   : line;
     variable w, h, vl, vr : integer;
+    variable k : natural := 0;
     variable s1, s2 : positive := 7;
     variable rnd : real;
   begin
@@ -67,6 +75,9 @@ begin
       readline(f, l); read(l, vl); read(l, vr);
       in_l <= std_logic_vector(to_unsigned(vl, 8));
       in_r <= std_logic_vector(to_unsigned(vr, 8));
+      if k = 0 then in_tuser <= '1'; else in_tuser <= '0'; end if;
+      if k mod w = w - 1 then in_tlast <= '1'; else in_tlast <= '0'; end if;
+      k := k + 1;
       loop                                   -- 隨機空拍
         uniform(s1, s2, rnd);
         exit when not STALL or rnd < 0.8;
@@ -116,9 +127,17 @@ begin
                    & integer'image(to_integer(unsigned(out_disp))) & " exp " & integer'image(e) severity error;
           end if;
         end if;
+        if (out_tuser = '1') /= (k = 0) or (out_tlast = '1') /= (k mod to_integer(width) = to_integer(width) - 1) then
+          errs := errs + 1;
+          if errs <= 10 then report "tuser/tlast wrong at pixel " & integer'image(k) severity error; end if;
+        end if;
         k := k + 1;
         if k = n_pix then
           wait until rising_edge(clk);       -- done 在最後一個輸出的下一個 clk 出現
+          if sync_err /= '0' then
+            report "sync_err asserted" severity error;
+            errs := errs + 1;
+          end if;
           if done /= '1' then
             report "done not asserted after last pixel" severity error;
             errs := errs + 1;

@@ -1,7 +1,9 @@
 -- 立體視覺運算核心（串流）：左右像素 → 視差，演算法定義見 model/stereo_golden.py
 --
---   輸入：start 時鎖定 width、height；之後依 raster 順序接收 W*H 對左右像素（in_valid / in_ready 握手）
---   輸出：依 raster 順序送出 W*H 個 8-bit 視差（out_valid / out_ready 握手），送完最後一個時 done 拉高 1 clk
+--   介面：輸入、輸出都是 AXI4-Stream（tvalid / tready 交握，tuser = 影像第一個像素，tlast = 一列結束）
+--   輸入：start 時鎖定 width、height；之後依 raster 順序接收 W*H 對左右像素
+--   輸出：依 raster 順序送出 W*H 個 8-bit 視差，送完最後一個時 done 拉高 1 clk
+--   輸入的 tuser / tlast 只用來檢查同步，像素位置以內部計數為準；位置不符時 sync_err 拉高
 --
 --   管線（每 clk 前進，不停頓）：
 --     A 輸入計數 x, y → B line buffer 輸出一行 5 像素 → C 5x5 視窗移位 → D Census（左、右）
@@ -9,7 +11,7 @@
 --   視窗中心 (xc, yc) = (x-2, y-2)；中心在內部（2 <= xc <= W-3、2 <= yc <= H-3）⇔ 輸入 x >= 4、y >= 4
 --   x - d < 2 的 d，cost 設為 31（右圖 census 無效）
 --   只有內部像素的結果進 FIFO；輸出排序器依 (ox, oy) 決定：邊界送 0，內部從 FIFO 取
---   in_ready 依 FIFO 剩餘空間決定，保證管線內的結果一定放得進 FIFO
+--   s_axis_tready 依 FIFO 剩餘空間決定，保證管線內的結果一定放得進 FIFO
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -27,15 +29,19 @@ entity stereo_core is
     height    : in  unsigned(10 downto 0);
     busy      : out std_logic;
     done      : out std_logic;
-    -- 輸入串流
-    in_valid  : in  std_logic;
-    in_ready  : out std_logic;
-    in_l      : in  std_logic_vector(7 downto 0);
-    in_r      : in  std_logic_vector(7 downto 0);
-    -- 輸出串流
-    out_valid : out std_logic;
-    out_ready : in  std_logic;
-    out_disp  : out std_logic_vector(7 downto 0)
+    sync_err  : out std_logic;  -- 輸入 tuser / tlast 位置與 width、height 不符（黏住，start 時清除）
+    -- 輸入 AXI4-Stream：tdata(7:0) = 左像素、tdata(15:8) = 右像素；tuser = 一張影像的第一個像素、tlast = 一列最後一個像素
+    s_axis_tvalid : in  std_logic;
+    s_axis_tready : out std_logic;
+    s_axis_tdata  : in  std_logic_vector(15 downto 0);
+    s_axis_tuser  : in  std_logic;
+    s_axis_tlast  : in  std_logic;
+    -- 輸出 AXI4-Stream：tdata = 視差；tuser、tlast 定義同輸入
+    m_axis_tvalid : out std_logic;
+    m_axis_tready : in  std_logic;
+    m_axis_tdata  : out std_logic_vector(7 downto 0);
+    m_axis_tuser  : out std_logic;
+    m_axis_tlast  : out std_logic
   );
 end entity;
 
@@ -63,6 +69,7 @@ architecture rtl of stereo_core is
   signal in_done    : std_logic := '0';
   signal acc        : std_logic;                     -- 本 clk 接收一對像素
   signal ready_i    : std_logic := '0';
+  signal sync_err_i : std_logic := '0';
 
   -- B：line buffer 輸出
   signal colL, colR : std_logic_vector(39 downto 0);
@@ -117,8 +124,8 @@ architecture rtl of stereo_core is
   signal done_i     : std_logic := '0';
 begin
   ---------------------------------------------------------------- A：輸入
-  acc      <= in_valid and ready_i;
-  in_ready <= ready_i;
+  acc      <= s_axis_tvalid and ready_i;
+  s_axis_tready <= ready_i;
 
   process (clk)
   begin
@@ -128,8 +135,13 @@ begin
       elsif start = '1' then
         w_r <= to_integer(width);  h_r <= to_integer(height);
         running <= '1'; in_done <= '0'; ix <= 0; iy <= 0;
+        sync_err_i <= '0';
       else
         if acc = '1' then
+          -- tuser 只能出現在 (0, 0)，tlast 只能出現在每列最後一個像素
+          if (s_axis_tuser = '1') /= (ix = 0 and iy = 0) or (s_axis_tlast = '1') /= (ix = w_r - 1) then
+            sync_err_i <= '1';
+          end if;
           if ix = w_r - 1 then
             ix <= 0;
             if iy = h_r - 1 then
@@ -156,8 +168,8 @@ begin
   end process;
 
   ---------------------------------------------------------------- B：line buffer
-  lbL : entity work.line_buffer5 generic map (MAX_W) port map (clk, acc, ix, in_l, v_b, colL);
-  lbR : entity work.line_buffer5 generic map (MAX_W) port map (clk, acc, ix, in_r, open, colR);
+  lbL : entity work.line_buffer5 generic map (MAX_W) port map (clk, acc, ix, s_axis_tdata(7 downto 0), v_b, colL);
+  lbR : entity work.line_buffer5 generic map (MAX_W) port map (clk, acc, ix, s_axis_tdata(15 downto 8), open, colR);
 
   process (clk)
   begin
@@ -249,7 +261,7 @@ begin
 
   ---------------------------------------------------------------- FIFO
   push <= w_valid and int_sh(TAG_LAT);
-  pop  <= ov and out_ready and not border;
+  pop  <= ov and m_axis_tready and not border;
 
   process (clk)
   begin
@@ -277,8 +289,10 @@ begin
   border <= '1' when ox < 2 or ox + 3 > w_r or oy < 2 or oy + 3 > h_r else '0';
   ov     <= '1' when out_on = '1' and (border = '1' or f_cnt > 0) else '0';
 
-  out_valid <= ov;
-  out_disp  <= (others => '0') when border = '1' else fifo(f_rd);
+  m_axis_tvalid <= ov;
+  m_axis_tdata  <= (others => '0') when border = '1' else fifo(f_rd);
+  m_axis_tuser  <= '1' when ox = 0 and oy = 0 else '0';
+  m_axis_tlast  <= '1' when ox = w_r - 1 else '0';
 
   process (clk)
   begin
@@ -288,7 +302,7 @@ begin
         out_on <= '0'; ox <= 0; oy <= 0;
       elsif start = '1' then
         out_on <= '1'; ox <= 0; oy <= 0;
-      elsif ov = '1' and out_ready = '1' then
+      elsif ov = '1' and m_axis_tready = '1' then
         if ox = w_r - 1 then
           ox <= 0;
           if oy = h_r - 1 then
@@ -305,5 +319,6 @@ begin
   end process;
 
   done <= done_i;
+  sync_err <= sync_err_i;
   busy <= running;
 end architecture;
