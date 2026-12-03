@@ -11,3 +11,6 @@ HW4/src/btnled_app binary
 HW4/kernel/*.sh text eol=lf
 HW4/kernel/config-* text eol=lf
 HW4/tools/*.sh text eol=lf
+
+# 期末專案的影像資料是二進位 PGM，不能做換行轉換
+Final/data/*.pgm binary
