@@ -14,7 +14,8 @@
 用法：
   python stereo_golden.py convert <資料夾>        把 Middlebury 原檔轉成 data/ 的灰階 PGM
   python stereo_golden.py run <場景> [--aggr]     計算視差並和 ground truth 比較
-  python stereo_golden.py vectors <輸出資料夾>    產生 VHDL testbench 用的測試向量
+  python stereo_golden.py vectors <輸出資料夾>    產生 VHDL 單元測試向量
+  python stereo_golden.py stream <場景> <輸出資料夾> [D] [WxH]   產生整張影像的串流測試向量
 """
 import sys
 from pathlib import Path
@@ -199,6 +200,27 @@ def cmd_vectors(outdir, n=2000, seed=1):
     print(f"vectors → {out}")
 
 
+def cmd_stream(name, outdir, dmax=None, crop=None):
+    """整張影像的串流向量：<場景>_in.txt（第一行 W H，之後每行 L R）、<場景>_d<D>_exp.txt（W*H 個視差）
+    crop = (W, H) 時取左上角子影像，給快速測試用"""
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    left, right = read_pgm(DATA / f"{name}_L.pgm"), read_pgm(DATA / f"{name}_R.pgm")
+    if crop:
+        left, right = left[:crop[1], :crop[0]], right[:crop[1], :crop[0]]
+        name = f"{name}_{crop[0]}x{crop[1]}"
+    dmax = dmax or SCENES[name.split("_")[0]][4]
+    h, w = left.shape
+    disp = disparity(left, right, dmax)
+    with open(out / f"{name}_in.txt", "w", newline="\n") as f:
+        f.write(f"{w} {h}\n")
+        for l, r in zip(left.reshape(-1), right.reshape(-1)):
+            f.write(f"{l} {r}\n")
+    with open(out / f"{name}_d{dmax}_exp.txt", "w", newline="\n") as f:
+        f.write("\n".join(str(int(v)) for v in disp.reshape(-1)) + "\n")
+    print(f"{name}: {w}x{h}, D={dmax} → {out}")
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -208,5 +230,9 @@ if __name__ == "__main__":
         cmd_run(sys.argv[2], "--aggr" in sys.argv)
     elif sys.argv[1] == "vectors":
         cmd_vectors(sys.argv[2])
+    elif sys.argv[1] == "stream":      # stream <場景> <輸出資料夾> [D] [WxH]
+        dm = int(sys.argv[4]) if len(sys.argv) > 4 else None
+        cr = tuple(int(v) for v in sys.argv[5].split("x")) if len(sys.argv) > 5 else None
+        cmd_stream(sys.argv[2], sys.argv[3], dm, cr)
     else:
         sys.exit(__doc__)

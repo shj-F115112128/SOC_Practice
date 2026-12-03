@@ -1,0 +1,148 @@
+-- stereo_core 整張影像測試
+--   IN_FILE：第一行 W H，之後 W*H 行「L R」；EXP_FILE：W*H 行期待視差（Python golden model 產生）
+--   STALL = true 時，輸入端隨機空拍、輸出端隨機不收（out_ready = 0），測試握手與 FIFO
+--   檢查：每個輸出與期待值相同、輸出個數 = W*H、done 在最後一個輸出後出現
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use ieee.math_real.all;
+use std.textio.all;
+use std.env.all;
+
+entity tb_stereo_core is
+  generic (
+    D        : positive := 16;
+    IN_FILE  : string   := "vectors/tsukuba_in.txt";
+    EXP_FILE : string   := "vectors/tsukuba_d16_exp.txt";
+    STALL    : boolean  := true
+  );
+end entity;
+
+architecture sim of tb_stereo_core is
+  constant T : time := 10 ns;
+  signal clk       : std_logic := '0';
+  signal rst       : std_logic := '1';
+  signal start     : std_logic := '0';
+  signal width     : unsigned(9 downto 0) := (others => '0');
+  signal height    : unsigned(9 downto 0) := (others => '0');
+  signal busy      : std_logic;
+  signal done      : std_logic;
+  signal in_valid  : std_logic := '0';
+  signal in_ready  : std_logic;
+  signal in_l      : std_logic_vector(7 downto 0) := (others => '0');
+  signal in_r      : std_logic_vector(7 downto 0) := (others => '0');
+  signal out_valid : std_logic;
+  signal out_ready : std_logic := '0';
+  signal out_disp  : std_logic_vector(7 downto 0);
+
+  signal n_pix     : natural := 0;
+  signal hdr_ok    : boolean := false;
+  signal cyc       : natural := 0;
+begin
+  clk <= not clk after T / 2;
+
+  dut : entity work.stereo_core
+    generic map (D => D, MAX_W => 512)
+    port map (clk, rst, start, width, height, busy, done,
+              in_valid, in_ready, in_l, in_r, out_valid, out_ready, out_disp);
+
+  -- 輸入端
+  drive : process
+    file f       : text open read_mode is IN_FILE;
+    variable l   : line;
+    variable w, h, vl, vr : integer;
+    variable s1, s2 : positive := 7;
+    variable rnd : real;
+  begin
+    readline(f, l); read(l, w); read(l, h);
+    width <= to_unsigned(w, 10); height <= to_unsigned(h, 10);
+    n_pix <= w * h; hdr_ok <= true;
+    wait for 5 * T; wait until rising_edge(clk);
+    rst <= '0';
+    wait until rising_edge(clk);
+    start <= '1';
+    wait until rising_edge(clk);
+    start <= '0';
+    while not endfile(f) loop
+      readline(f, l); read(l, vl); read(l, vr);
+      in_l <= std_logic_vector(to_unsigned(vl, 8));
+      in_r <= std_logic_vector(to_unsigned(vr, 8));
+      loop                                   -- 隨機空拍
+        uniform(s1, s2, rnd);
+        exit when not STALL or rnd < 0.8;
+        in_valid <= '0';
+        wait until rising_edge(clk);
+      end loop;
+      in_valid <= '1';
+      loop
+        wait until rising_edge(clk);
+        exit when in_ready = '1';
+      end loop;
+    end loop;
+    in_valid <= '0';
+    wait;
+  end process;
+
+  -- 輸出端：隨機 back-pressure
+  bp : process
+    variable s1, s2 : positive := 11;
+    variable rnd : real;
+  begin
+    wait until rising_edge(clk);
+    uniform(s1, s2, rnd);
+    if not STALL or rnd < 0.7 then out_ready <= '1'; else out_ready <= '0'; end if;
+  end process;
+
+  -- 檢查
+  check : process
+    file f       : text open read_mode is EXP_FILE;
+    variable l   : line;
+    variable e   : integer;
+    variable k, errs : natural := 0;
+    variable t0  : natural := 0;
+  begin
+    wait until hdr_ok;
+    wait until start = '1';
+    t0 := cyc;
+    loop
+      wait until rising_edge(clk);
+      if out_valid = '1' and out_ready = '1' then
+        readline(f, l); read(l, e);
+        if to_integer(unsigned(out_disp)) /= e then
+          errs := errs + 1;
+          if errs <= 10 then
+            report "MISMATCH pixel " & integer'image(k) & " (x=" & integer'image(k mod to_integer(width))
+                   & ", y=" & integer'image(k / to_integer(width)) & ") got "
+                   & integer'image(to_integer(unsigned(out_disp))) & " exp " & integer'image(e) severity error;
+          end if;
+        end if;
+        k := k + 1;
+        if k = n_pix then
+          wait until rising_edge(clk);       -- done 在最後一個輸出的下一個 clk 出現
+          if done /= '1' then
+            report "done not asserted after last pixel" severity error;
+            errs := errs + 1;
+          end if;
+          exit;
+        end if;
+      end if;
+      if cyc - t0 > 20 * n_pix + 10000 then
+        report "TIMEOUT after " & integer'image(k) & " pixels" severity error;
+        errs := errs + 1;
+        exit;
+      end if;
+    end loop;
+    if errs = 0 then
+      report "tb_stereo_core D=" & integer'image(D) & " PASS: " & integer'image(k) & " pixels, "
+             & integer'image(cyc - t0) & " clk";
+    else
+      report "tb_stereo_core D=" & integer'image(D) & " FAIL: " & integer'image(errs) & " errors" severity error;
+    end if;
+    finish;
+  end process;
+
+  process (clk)
+  begin
+    if rising_edge(clk) then cyc <= cyc + 1; end if;
+  end process;
+end architecture;

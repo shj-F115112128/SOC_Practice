@@ -35,3 +35,10 @@ HW4/src/.*.cmd
 HW4/src/.tmp_versions/
 HW4/src/Module.symvers
 HW4/src/modules.order
+
+# 期末專案：整張影像的串流向量由 sim/run_core.bat 呼叫 golden model 產生
+Final/sim/vectors/*_in.txt
+Final/sim/vectors/*_exp.txt
+Final/syn/out_d*/
+Final/syn/*.log
+Final/syn/.Xil/
