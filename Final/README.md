@@ -128,6 +128,7 @@ cd ../sim
 run_units.bat        # census / hamming / wta 單元模擬
 run_pingpong.bat     # PingPong 緩衝器單元模擬
 run_core.bat         # stereo_core 整張影像模擬（先產生串流向量）
+run_reader.bat       # DDR 讀取端 + PingPong + AXI 記憶體模型（PingPong bank 8 / 16 / 32 / 64 word）
 
 cd ../syn
 vivado -mode batch -source synth_core.tcl -tclargs 64 6.667   # D = 64、150 MHz 合成
@@ -140,9 +141,12 @@ vivado -mode batch -source synth_core.tcl -tclargs 64 6.667   # D = 64、150 MHz
 | golden model、測試資料 | 完成 |
 | 運算核心 RTL（Census、Hamming、WTA、line buffer、`stereo_core`）與模擬 | 完成 |
 | PingPong 緩衝器 | 完成 |
-| AXI4 讀取（含讀取排程）、寫入、AXI4-Lite Slave、PPA 計數器 | 進行中 |
+| AXI4 讀取（含左右讀取排程）與 AXI 記憶體模型 | 完成（模擬） |
+| AXI4 寫入、AXI4-Lite Slave、PPA 計數器 | 進行中 |
+| UVC 攝影機驅動程式模組（`uvcvideo.ko`、`videobuf2-vmalloc.ko`） | 已編譯，未上板 |
 | 代價聚合 RTL | 未開始 |
 | Block Design、Linux 驅動程式與應用程式、上板驗證 | 未開始 |
+| 雙 USB 攝影機（UVC）同時擷取、按鈕快門、Ethernet（IP / mask / gateway） | 未開始 |
 | 技術文件（Specifications、Breakdown、Design、Verification）、PPA 分析 | 未開始 |
 
 ## 檔案
@@ -151,8 +155,9 @@ vivado -mode batch -source synth_core.tcl -tclargs 64 6.667   # D = 64、150 MHz
 Final/
 ├─ data/    Middlebury 灰階影像（*_L、*_R）、正確視差（*_gt）、golden model 輸出（*_disp*）
 ├─ model/   stereo_golden.py
-├─ rtl/     census5x5、hamming24、wta、line_buffer5、stereo_core、pingpong_buf
-├─ sim/     testbench、單元測試向量、run_*.bat
+├─ rtl/     census5x5、hamming24、wta、line_buffer5、stereo_core、pingpong_buf、ddr_reader
+├─ sim/     testbench、AXI 記憶體模型（axi_mem_bfm）、單元測試向量、run_*.bat
+├─ linux/   UVC 驅動程式模組與編譯腳本 build_uvc.sh
 └─ syn/     synth_core.tcl
 ```
 

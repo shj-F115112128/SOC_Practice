@@ -14,3 +14,7 @@ HW4/tools/*.sh text eol=lf
 
 # 期末專案的影像資料是二進位 PGM，不能做換行轉換
 Final/data/*.pgm binary
+
+# 期末專案：UVC 驅動程式模組是二進位檔，編譯腳本在 WSL 執行要 LF
+Final/linux/*.ko binary
+Final/linux/*.sh text eol=lf

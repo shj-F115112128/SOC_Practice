@@ -17,14 +17,14 @@ use ieee.numeric_std.all;
 entity stereo_core is
   generic (
     D     : positive := 16;     -- 視差數，2 的次方
-    MAX_W : positive := 512     -- 最大寬度（line buffer 深度）
+    MAX_W : positive := 1280    -- 最大寬度（line buffer 深度），Pcam 1280×720
   );
   port (
     clk       : in  std_logic;
     rst       : in  std_logic;
     start     : in  std_logic;
-    width     : in  unsigned(9 downto 0);
-    height    : in  unsigned(9 downto 0);
+    width     : in  unsigned(10 downto 0);
+    height    : in  unsigned(10 downto 0);
     busy      : out std_logic;
     done      : out std_logic;
     -- 輸入串流
@@ -55,11 +55,11 @@ architecture rtl of stereo_core is
   constant PIPE_MAX : natural := 16 + LOGD;          -- 管線內最多同時存在的結果數（含餘裕）
 
   -- 設定與狀態
-  signal w_r, h_r   : natural range 0 to 1023 := 0;
+  signal w_r, h_r   : natural range 0 to 2047 := 0;
   signal running    : std_logic := '0';
 
   -- A：輸入計數
-  signal ix, iy     : natural range 0 to 1023 := 0;
+  signal ix, iy     : natural range 0 to 2047 := 0;
   signal in_done    : std_logic := '0';
   signal acc        : std_logic;                     -- 本 clk 接收一對像素
   signal ready_i    : std_logic := '0';
@@ -67,19 +67,19 @@ architecture rtl of stereo_core is
   -- B：line buffer 輸出
   signal colL, colR : std_logic_vector(39 downto 0);
   signal v_b        : std_logic;
-  signal x_b, y_b   : natural range 0 to 1023 := 0;
+  signal x_b, y_b   : natural range 0 to 2047 := 0;
 
   -- C：5x5 視窗
   type win_t is array (0 to 24) of std_logic_vector(7 downto 0);
   signal winL, winR : win_t := (others => (others => '0'));
   signal v_c, int_c : std_logic := '0';
-  signal xc_c       : integer range -2 to 1023 := 0;
+  signal xc_c       : integer range -2 to 2047 := 0;
   signal winL_f, winR_f : std_logic_vector(199 downto 0);
 
   -- D：census
   signal cl_d, cr_d : std_logic_vector(23 downto 0);
   signal v_d, int_d : std_logic := '0';
-  signal xc_d       : integer range -2 to 1023 := 0;
+  signal xc_d       : integer range -2 to 2047 := 0;
   signal vcL, vcR   : std_logic;
 
   -- E：延遲線
@@ -110,7 +110,7 @@ architecture rtl of stereo_core is
   signal push, pop  : std_logic;
 
   -- 輸出排序器
-  signal ox, oy     : natural range 0 to 1023 := 0;
+  signal ox, oy     : natural range 0 to 2047 := 0;
   signal out_on     : std_logic := '0';
   signal border     : std_logic;
   signal ov         : std_logic;

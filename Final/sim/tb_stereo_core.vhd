@@ -23,8 +23,8 @@ architecture sim of tb_stereo_core is
   signal clk       : std_logic := '0';
   signal rst       : std_logic := '1';
   signal start     : std_logic := '0';
-  signal width     : unsigned(9 downto 0) := (others => '0');
-  signal height    : unsigned(9 downto 0) := (others => '0');
+  signal width     : unsigned(10 downto 0) := (others => '0');
+  signal height    : unsigned(10 downto 0) := (others => '0');
   signal busy      : std_logic;
   signal done      : std_logic;
   signal in_valid  : std_logic := '0';
@@ -42,7 +42,7 @@ begin
   clk <= not clk after T / 2;
 
   dut : entity work.stereo_core
-    generic map (D => D, MAX_W => 512)
+    generic map (D => D, MAX_W => 1280)
     port map (clk, rst, start, width, height, busy, done,
               in_valid, in_ready, in_l, in_r, out_valid, out_ready, out_disp);
 
@@ -55,7 +55,7 @@ begin
     variable rnd : real;
   begin
     readline(f, l); read(l, w); read(l, h);
-    width <= to_unsigned(w, 10); height <= to_unsigned(h, 10);
+    width <= to_unsigned(w, 11); height <= to_unsigned(h, 11);
     n_pix <= w * h; hdr_ok <= true;
     wait for 5 * T; wait until rising_edge(clk);
     rst <= '0';
