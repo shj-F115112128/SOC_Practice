@@ -8,7 +8,7 @@
 
 1. 驅動程式 `btnled.c` → `btnled.ko`；應用程式 `btnled_app.c` → 執行檔 `btnled_app`
 2. Makefile
-3. `insmod` → `lsmod` → `ls /dev/` → `./btnled_app`；`rmmod` → `lsmod` → `./btnled_app`（執行失敗）
+3. `insmod` → `lsmod` → `ls /dev/` → `./btnled_app`；`rmmod` → `lsmod` → `./btnled_app`（預期失敗：裝置檔已移除）
 4. 驅動程式內部說明：主 / 次裝置號（major / minor number）、模組名稱、字元裝置註冊、
    檔案操作（file operations：read / write / ioctl / lseek）、中斷服務常式（ISR）
 
@@ -282,7 +282,7 @@ PATH=~/hw4/bin:$PATH make       # 產生 btnled.ko 與 btnled_app
    ./btnled_app             # 按 S6
    rmmod btnled
    lsmod
-   ./btnled_app             # 失敗：open /dev/btnled: No such file or directory
+   ./btnled_app             # 預期失敗：open /dev/btnled: No such file or directory
    ```
 
 [`tools/hw4_test.py`](tools/hw4_test.py) 透過 COM4 自動執行上述步驟（`--watch N` 等待 N 筆按鈕事件），完整輸出見
