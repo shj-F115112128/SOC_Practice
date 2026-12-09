@@ -18,6 +18,8 @@
   python stereo_golden.py stream <場景> <輸出資料夾> [D] [WxH]   產生整張影像的串流測試向量
   python stereo_golden.py memimg <場景> <輸出資料夾> <SRC_L> <SRC_R> [WxH]
                                                   產生 AXI 記憶體模型的初始內容（左右圖放在 DDR 位址 SRC_L、SRC_R）
+  python stereo_golden.py bin <場景> <輸出資料夾> [D]       產生上板測試用的左右圖與 golden 視差（原始 byte）
+  python stereo_golden.py cmpbin <場景> <板子輸出 .bin> [D]  板子讀回的視差和 golden 逐像素比較
 """
 import sys
 from pathlib import Path
@@ -242,6 +244,35 @@ def cmd_memimg(name, outdir, src_l, src_r, crop=None):
     print(f"{name}: {w}x{h} → {out / (name + '_mem.txt')}（SRC_L 0x{src_l:X}、SRC_R 0x{src_r:X}）")
 
 
+def cmd_bin(name, outdir, dmax):
+    """上板測試用原始二進位檔：<場景>_L.bin、<場景>_R.bin（W*H byte，raster 順序）、
+    <場景>_d<D>_exp.bin（golden 視差）"""
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    left, right = read_pgm(DATA / f"{name}_L.pgm"), read_pgm(DATA / f"{name}_R.pgm")
+    h, w = left.shape
+    (out / f"{name}_L.bin").write_bytes(left.astype(np.uint8).tobytes())
+    (out / f"{name}_R.bin").write_bytes(right.astype(np.uint8).tobytes())
+    (out / f"{name}_d{dmax}_exp.bin").write_bytes(disparity(left, right, dmax).astype(np.uint8).tobytes())
+    print(f"{name}: {w}x{h}, D={dmax} → {out}")
+
+
+def cmd_cmpbin(name, path, dmax):
+    """把板子讀回的視差 .bin 和 golden 逐像素比較；全部相同回傳 0"""
+    left, right = read_pgm(DATA / f"{name}_L.pgm"), read_pgm(DATA / f"{name}_R.pgm")
+    h, w = left.shape
+    exp = disparity(left, right, dmax).astype(np.uint8).reshape(-1)
+    got = np.frombuffer(Path(path).read_bytes(), dtype=np.uint8)[:w * h]
+    if got.size != exp.size:
+        print(f"{name}: 檔案只有 {got.size} byte，應為 {exp.size}")
+        return 1
+    bad = np.flatnonzero(got != exp)
+    print(f"{name}: {w}x{h}, D={dmax}，不同像素 {bad.size} / {exp.size}")
+    for i in bad[:10]:
+        print(f"  (x={i % w}, y={i // w}) got {got[i]} exp {exp[i]}")
+    return 0 if bad.size == 0 else 1
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -258,5 +289,9 @@ if __name__ == "__main__":
     elif sys.argv[1] == "memimg":      # memimg <場景> <輸出資料夾> <SRC_L> <SRC_R> [WxH]
         cr = tuple(int(v) for v in sys.argv[6].split("x")) if len(sys.argv) > 6 else None
         cmd_memimg(sys.argv[2], sys.argv[3], int(sys.argv[4], 0), int(sys.argv[5], 0), cr)
+    elif sys.argv[1] == "bin":         # bin <場景> <輸出資料夾> [D]
+        cmd_bin(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 128)
+    elif sys.argv[1] == "cmpbin":      # cmpbin <場景> <板子輸出 .bin> [D]
+        sys.exit(cmd_cmpbin(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 128))
     else:
         sys.exit(__doc__)

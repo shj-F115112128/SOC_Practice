@@ -190,7 +190,27 @@ LUT、FF 約隨 D 線性增加（D 個 Hamming 與右圖特徵碼延遲線），
 
 整個 `stereo_ip`（D = 128，150 MHz，`syn/synth_ip.tcl`）：WNS +0.100 ns、WHS +0.096 ns，9,496 LUT（17.9 %）、7,902 FF（7.4 %）、
 BRAM 7 個 tile（運算核心 line buffer 8 個 RAMB18、三顆 PingPong 各 1 個 RAMB36）、3 個 DSP（W × H），功耗 0.181 W（動態 0.077 W）。關鍵路徑仍是運算核心延遲線的致能訊號
-（扇出 3,226），放進 Block Design 後若時序不足，可複製此訊號降低扇出。
+（扇出 3,226）。
+
+**上板驗證**（Zybo Z7-20，`vivado/build_bd.tcl` + `sw/`）：Block Design 為 Zynq PS + `stereo_ip`，M_AXI_GP0 接暫存器
+（0x43C00000）、`m_axi` 經 AXI Interconnect（AXI4 → AXI3）接 S_AXI_HP0（64 bit）、`irq` 接 IRQ_F2P[0]（GIC ID 61）。
+PL 時脈 FCLK_CLK0 設 150 MHz，PS 的 IO PLL（1 GHz）整數除頻後實際為 142.857 MHz；完整實作 WNS +0.297 ns、WHS +0.016 ns，
+全系統 10,136 LUT（19.1 %）、8,756 FF（8.2 %）、7 個 BRAM tile、3 個 DSP，PL 動態功耗約 0.10 W（PS7 另計 1.41 W）。
+
+bare-metal 測試程式 [`sw/stereo_test.c`](sw/stereo_test.c) 照驅動程式的流程操作：視差區先填 0xA5、flush D-cache，寫
+位址、寬高、INT_ENABLE、START，等中斷（ISR 讀 INT_STATUS 後寫 1 清除），讀 STATUS 與 PPA 計數器，invalidate D-cache 後
+和 golden 逐像素比對，並檢查影像之後的 byte 沒被寫到。每張影像連跑 2 次，接著測錯誤路徑（WIDTH = 4 → CFG_ERR、ERR 中斷、
+DDR 不被寫入），再跑一次確認能恢復。PC 端另外經 JTAG 讀回視差圖，再和 golden model 比對一次：
+
+| 影像 | 結果 | CYCLES | clk / 像素 | 實際時間 | IN_WAIT | OUT_BLOCKED | 讀 / 寫 burst |
+|---|---|---|---|---|---|---|---|
+| Tsukuba 384 × 288 | 全部相同 | 111,559 | 1.008 | 0.78 ms | 123 | 0 | 864 / 432 |
+| Teddy 450 × 375 | 全部相同 | 169,831 | 1.006 | 1.19 ms | 123 | 0 | 1,320 / 660 |
+| Cones 450 × 375 | 全部相同 | 169,831 | 1.006 | 1.19 ms | 123 | 0 | 1,320 / 660 |
+
+錯誤路徑三張都正確（INT_STATUS = ERR、STATUS = CFG_ERR、DDR 沒被改寫），恢復後再跑也全部相同。板上 CYCLES 只比模擬多
+約 27 clk（實際 DDR 與 AXI Interconnect 的延遲），IN_WAIT 仍只有開頭等第一批資料，真實 DDR 沒有拖慢運算核心。
+實際時間 = CYCLES ÷ 142.857 MHz（ARM 計時器量到 1,190 μs，與 169,831 clk 相符）。
 
 ## 執行方式
 
@@ -215,6 +235,17 @@ vivado -mode batch -source synth_core.tcl -tclargs 128 6.667  # 運算核心，D
 vivado -mode batch -source synth_ip.tcl -tclargs 128 6.667    # 整個 stereo_ip
 ```
 
+上板（另需 SDK 2018.2、Python `pyserial`；`<build>` 為建置輸出資料夾，Zybo 的 UART 為 COM4）：
+
+```
+vivado -mode batch -source vivado/build_bd.tcl -tclargs <build>      # Block Design、bitstream、hdf
+xsct sw/build_sw.tcl <build>/sw <build>/stereo_zybo.hdf              # bare-metal 測試程式
+python model/stereo_golden.py bin teddy <build>/board_data 128       # 左右圖與 golden 視差（原始 byte）
+python sw/run_board.py <build> teddy --com COM4                      # JTAG 下載並執行，收 UART，讀回比對
+```
+
+`run_board.py` 以 JTAG cable 序號選板（`--cable`），同時接多塊板子時不會下載到別塊。
+
 ## 進度
 
 | 項目 | 狀態 |
@@ -227,7 +258,8 @@ vivado -mode batch -source synth_ip.tcl -tclargs 128 6.667    # 整個 stereo_ip
 | 頂層 `stereo_ip` 整合（unpack / pack、PPA 計數器）與整張影像 AXI 模擬、合成 | 完成（模擬） |
 | UVC 攝影機驅動程式模組（`uvcvideo.ko`、`videobuf2-vmalloc.ko`，USB 攝影機備用） | 已編譯，未上板 |
 | 代價聚合 RTL | 未開始 |
-| Block Design、Linux 驅動程式與應用程式、上板驗證 | 未開始 |
+| Block Design（PS + `stereo_ip`）與 bare-metal 上板驗證 | 完成（Tsukuba、Teddy、Cones 逐像素相同） |
+| Linux 驅動程式（`stereo.ko`）與應用程式 | 未開始 |
 | Pcam 按鈕快門擷取（平移拍攝左右圖）、測距 | 未開始 |
 | 結果輸出：UART（距離）、SD（深度圖）、HDMI、Ethernet（設定 IP / mask / gateway，以 TCP 傳送到電腦） | 未開始 |
 | 技術文件（Specifications、Breakdown、Design、Verification）、PPA 分析 | 未開始 |
@@ -241,7 +273,9 @@ Final/
 ├─ rtl/     census5x5、hamming24、wta、line_buffer5、stereo_core、pingpong_buf、ddr_reader、ddr_writer、stereo_regs、stereo_ip（頂層）
 ├─ sim/     testbench、AXI 記憶體模型（axi_mem_bfm）、單元測試向量、run_*.bat
 ├─ linux/   UVC 驅動程式模組與編譯腳本 build_uvc.sh
-└─ syn/     synth_core.tcl
+├─ syn/     synth_core.tcl、synth_ip.tcl
+├─ vivado/  build_bd.tcl（Zybo Z7-20 Block Design）、board/（Digilent Zybo Z7-20 board file）
+└─ sw/      stereo_test.c（bare-metal 上板測試）、build_sw.tcl、run_board.tcl、run_board.py
 ```
 
 ## 參考資料
