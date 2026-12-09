@@ -2,7 +2,8 @@
 
 平台：Zybo Z7-20（Zynq-7000, XC7Z020），開發環境 Vivado 2018.2，Linux 4.9（沿用 HW3、HW4 的環境）。
 
-> 進行中。目前完成運算核心（RTL）與模擬驗證；AXI wrapper、Linux 驅動程式、上板量測尚未完成，見[進度](#進度)。
+> 進行中。整個 IP（`stereo_ip`：運算核心、AXI4 讀取 / 寫入 Master、AXI4-Lite 暫存器）已完成 RTL、模擬驗證與合成；
+> Block Design、Linux 驅動程式、上板量測尚未完成，見[進度](#進度)。
 
 ## 題目
 
@@ -82,6 +83,53 @@ DDR（視差圖）← Linux 驅動程式 ← 應用程式存成深度圖
 
 `in_ready` 依 FIFO 剩餘空間決定，管線內的結果一定放得進 FIFO，因此運算管線本身不需停頓。
 
+### DDR 讀取端與寫入端
+
+| 模組 | 說明 |
+|---|---|
+| [`ddr_reader`](rtl/ddr_reader.vhd) | AXI4 讀取 Master。左右兩通道輪流（round-robin），通道的 PingPong 有空 bank 才發一個 burst（BANK 個 word） |
+| [`ddr_writer`](rtl/ddr_writer.vhd) | AXI4 寫入 Master。輸出 PingPong 封存一個 bank 才發一個 burst，AW → W → 等 B 回應後再發下一個；最後一個 word 依視差圖 byte 數設定 WSTRB，只寫有效 byte；BRESP 錯誤時 `wr_err` 拉高 |
+
+兩者的 burst 都不跨 4 KB 邊界（起始位址 256 B 對齊，BANK × 8 整除 4096），1 word = 64 bit = 8 個像素或視差。
+
+### 頂層 [`stereo_ip`](rtl/stereo_ip.vhd)
+
+把讀取端、三顆 PingPong、運算核心、寫入端與暫存器接在一起，另含：
+
+| 部分 | 說明 |
+|---|---|
+| unpack | 左右 PingPong 各取 1 個 word，拆成 8 對像素送進運算核心（AXI4-Stream，附 `tuser`、`tlast`）；用完 8 個像素（或最後一個像素）才取下一個 word |
+| pack | 運算核心的 8 個視差組成 1 個 word 寫進輸出 PingPong；最後一個 word 不足 8 個時補 0，寫回 DDR 時由 WSTRB 只寫有效 byte |
+| 控制 | START 同一個 clk 清除三顆 PingPong、啟動讀取端、寫入端與運算核心；最後一個寫入 burst 收到 B 回應時結束並發出中斷 |
+| PPA 計數器 | CYCLES、IN_WAIT、OUT_BLOCKED（見下表）；START 時清除 |
+
+像素數與列內位置都用倒數計數器，判斷「最後一個」只需和 0 比較，使頂層維持 150 MHz。
+
+### AXI4-Lite 暫存器 [`stereo_regs`](rtl/stereo_regs.vhd)
+
+CPU 經 AXI4-Lite 設定參數、啟動運算、讀取狀態與 PPA 計數器。暫存器皆 32 bit，位址為 byte offset：
+
+| 位址 | 名稱 | 存取 | 說明 |
+|---|---|---|---|
+| 0x00 | CTRL | W | bit 0 START：寫 1 啟動一張影像（忙碌中忽略） |
+| 0x04 | STATUS | R | bit 0 BUSY、bit 1 DONE、bit 2 SYNC_ERR、bit 3 AXI_ERR、bit 4 CFG_ERR |
+| 0x08 | INT_STATUS | R / W1C | bit 0 DONE、bit 1 ERR；寫 1 清除 |
+| 0x0C | INT_ENABLE | R / W | bit 0 DONE、bit 1 ERR |
+| 0x10 | SRC_L | R / W | 左圖起始位址（256 B 對齊，bit 7:0 固定為 0） |
+| 0x14 | SRC_R | R / W | 右圖起始位址 |
+| 0x18 | DST | R / W | 視差圖起始位址 |
+| 0x1C | WIDTH | R / W | 影像寬度（bit 10:0） |
+| 0x20 | HEIGHT | R / W | 影像高度（bit 10:0） |
+| 0x24 | PARAM | R | bit 15:0 = D（128）、bit 31:16 = 最大寬度（1280） |
+| 0x28 | CYCLES | R | PPA：啟動到最後一個寫入 burst 回應的 clk 數 |
+| 0x2C | RD_BURSTS | R | PPA：AXI4 讀取 burst 數 |
+| 0x30 | WR_BURSTS | R | PPA：AXI4 寫入 burst 數 |
+| 0x34 | IN_WAIT | R | PPA：輸入階段運算核心沒有收到像素的 clk 數 |
+| 0x38 | OUT_BLOCKED | R | PPA：運算核心有輸出但下游不收的 clk 數 |
+
+寬高需滿足 5 ≤ WIDTH ≤ 1280、HEIGHT ≥ 5 才會啟動，否則設定 CFG_ERR 並觸發 ERR 中斷。SYNC_ERR 或 AXI_ERR 由 0 變 1
+時也觸發 ERR 中斷。中斷輸出 `irq` = (INT_STATUS AND INT_ENABLE) ≠ 0，高準位觸發（level-high）。
+
 ## 驗證結果
 
 **單元模擬**（Vivado 2018.2 xsim，測試向量由 golden model 產生）：
@@ -92,6 +140,24 @@ DDR（視差圖）← Linux 驅動程式 ← 應用程式存成深度圖
 | `hamming24` | 2000 組 | PASS |
 | `wta` D = 16、64、128 | 各 2000 組（含大量同分） | PASS |
 | `pingpong_buf` bank 1、2、16、64 word | 2 張影像 × 1000 word，讀寫兩端隨機停頓 | PASS |
+| `ddr_writer` + 輸出 PingPong | 連續兩張（8,005 B、37 B）與 168,750 B；BANK 8、32、64；wready 20 % 隨機空拍；監看 AW / W 並經 AXI 讀回整塊比對（含 WSTRB 未寫的 byte 保留原值） | PASS |
+| `stereo_regs` | 各暫存器讀寫、WSTRB、W1C、AW / W 先後到達、B / R 延遲收下、START 條件、CFG_ERR、中斷與遮罩、PPA 計數器讀回 | PASS |
+
+**整個 IP 模擬**（`stereo_ip`，D = 128）：CPU 端照驅動程式的流程經 AXI4-Lite 寫位址、寬高、START，等中斷後讀狀態與
+PPA 計數器；影像從 AXI 記憶體模型（讀取延遲 24 clk、DDR 更新 45 / 1161 clk）讀入，寫回的每個 byte 都和 golden model
+比對，並檢查不寫到視差圖範圍外、每個像素剛好寫一次。每組連跑 2 次（重新啟動、計數器清除）：
+
+| 影像 | 記憶體條件 | 結果 | CYCLES | clk / 像素 | IN_WAIT | OUT_BLOCKED | 讀 / 寫 burst |
+|---|---|---|---|---|---|---|---|
+| Tsukuba 左上 40 × 24 | 無空拍 | 全部相同 | 1,212 | 1.262 | 119 | 0 | 8 / 4 |
+| Tsukuba 384 × 288 | 讀取、寫入各 20 % 隨機空拍 | 全部相同 | 111,558 | 1.008 | 132 | 0 | 864 / 432 |
+| Teddy 450 × 375 | 無空拍 | 全部相同 | 169,804 | 1.006 | 119 | 0 | 1,320 / 660 |
+
+IN_WAIT 幾乎都是開頭等第一批資料（讀取延遲加左右各一個 burst）；之後 PingPong 足以吸收 DDR 延遲與空拍，運算核心
+不因等資料而停頓，整個 IP 的速度與運算核心單獨模擬相同（約 1.006 clk / 像素）。150 MHz 下一張 Teddy 約 1.13 ms。
+
+`ddr_writer` 與 `stereo_regs` 的 testbench 以突變測試（mutation testing）確認有效：在 RTL 中逐一植入 12 種錯誤
+（例如 W1C 失效、WSTRB 錯誤、WLAST 提早一拍、忙碌中仍可啟動、中斷不受 INT_ENABLE 遮罩），全部被測出。
 
 **整張影像模擬**（`stereo_core`，與 golden model 逐像素比對）：
 
@@ -120,6 +186,12 @@ LUT、FF 約隨 D 線性增加（D 個 Hamming 與右圖特徵碼延遲線），
 致能訊號（扇出 3,242，繞線 5.8 ns），整合進完整系統時需注意。150 MHz 下一張 Teddy 約 1.13 ms（169,667 clk × 6.67 ns），
 處理速度與 D 無關。
 
+`ddr_writer`、`stereo_regs` 各自合成（VHDL-93，150 MHz）：WNS +1.842 ns / 139 LUT / 109 FF、WNS +3.052 ns / 165 LUT / 179 FF。
+
+整個 `stereo_ip`（D = 128，150 MHz，`syn/synth_ip.tcl`）：WNS +0.100 ns、WHS +0.096 ns，9,496 LUT（17.9 %）、7,902 FF（7.4 %）、
+BRAM 7 個 tile（運算核心 line buffer 8 個 RAMB18、三顆 PingPong 各 1 個 RAMB36）、3 個 DSP（W × H），功耗 0.181 W（動態 0.077 W）。關鍵路徑仍是運算核心延遲線的致能訊號
+（扇出 3,226），放進 Block Design 後若時序不足，可複製此訊號降低扇出。
+
 ## 執行方式
 
 需要 Vivado 2018.2、Python 3（`numpy`、`Pillow`）。
@@ -134,9 +206,13 @@ run_units.bat        # census / hamming / wta 單元模擬
 run_pingpong.bat     # PingPong 緩衝器單元模擬
 run_core.bat         # stereo_core 整張影像模擬（先產生串流向量）
 run_reader.bat       # DDR 讀取端 + PingPong + AXI 記憶體模型（PingPong bank 8 / 16 / 32 / 64 word）
+run_writer.bat       # DDR 寫入端 + 輸出 PingPong + AXI 記憶體模型
+run_regs.bat         # AXI4-Lite 暫存器與中斷
+run_ip.bat           # 整個 stereo_ip：AXI4-Lite 控制 + AXI 記憶體模型，逐像素比對（加 small 只跑 40x24）
 
 cd ../syn
-vivado -mode batch -source synth_core.tcl -tclargs 128 6.667  # D = 128、150 MHz 合成（D = 64 比較用：-tclargs 64 6.667）
+vivado -mode batch -source synth_core.tcl -tclargs 128 6.667  # 運算核心，D = 128、150 MHz（D = 64 比較用：-tclargs 64 6.667）
+vivado -mode batch -source synth_ip.tcl -tclargs 128 6.667    # 整個 stereo_ip
 ```
 
 ## 進度
@@ -147,7 +223,8 @@ vivado -mode batch -source synth_core.tcl -tclargs 128 6.667  # D = 128、150 MH
 | 運算核心 RTL（Census、Hamming、WTA、line buffer、`stereo_core`）與模擬 | 完成 |
 | PingPong 緩衝器 | 完成 |
 | AXI4 讀取（含左右讀取排程）與 AXI 記憶體模型 | 完成（模擬） |
-| AXI4 寫入、AXI4-Lite Slave、PPA 計數器 | 進行中 |
+| AXI4 寫入（`ddr_writer`）、AXI4-Lite Slave 與中斷（`stereo_regs`） | 完成（模擬） |
+| 頂層 `stereo_ip` 整合（unpack / pack、PPA 計數器）與整張影像 AXI 模擬、合成 | 完成（模擬） |
 | UVC 攝影機驅動程式模組（`uvcvideo.ko`、`videobuf2-vmalloc.ko`，USB 攝影機備用） | 已編譯，未上板 |
 | 代價聚合 RTL | 未開始 |
 | Block Design、Linux 驅動程式與應用程式、上板驗證 | 未開始 |
@@ -161,7 +238,7 @@ vivado -mode batch -source synth_core.tcl -tclargs 128 6.667  # D = 128、150 MH
 Final/
 ├─ data/    Middlebury 灰階影像（*_L、*_R）、正確視差（*_gt）、golden model 輸出（*_disp*）
 ├─ model/   stereo_golden.py
-├─ rtl/     census5x5、hamming24、wta、line_buffer5、stereo_core、pingpong_buf、ddr_reader
+├─ rtl/     census5x5、hamming24、wta、line_buffer5、stereo_core、pingpong_buf、ddr_reader、ddr_writer、stereo_regs、stereo_ip（頂層）
 ├─ sim/     testbench、AXI 記憶體模型（axi_mem_bfm）、單元測試向量、run_*.bat
 ├─ linux/   UVC 驅動程式模組與編譯腳本 build_uvc.sh
 └─ syn/     synth_core.tcl

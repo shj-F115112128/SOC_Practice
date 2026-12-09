@@ -16,6 +16,8 @@
   python stereo_golden.py run <場景> [--aggr]     計算視差並和 ground truth 比較
   python stereo_golden.py vectors <輸出資料夾>    產生 VHDL 單元測試向量
   python stereo_golden.py stream <場景> <輸出資料夾> [D] [WxH]   產生整張影像的串流測試向量
+  python stereo_golden.py memimg <場景> <輸出資料夾> <SRC_L> <SRC_R> [WxH]
+                                                  產生 AXI 記憶體模型的初始內容（左右圖放在 DDR 位址 SRC_L、SRC_R）
 """
 import sys
 from pathlib import Path
@@ -221,6 +223,25 @@ def cmd_stream(name, outdir, dmax=None, crop=None):
     print(f"{name}: {w}x{h}, D={dmax} → {out}")
 
 
+def cmd_memimg(name, outdir, src_l, src_r, crop=None):
+    """AXI 記憶體模型初始內容 <場景>_mem.txt：每行「word index、16 位十六進位值」
+    影像以 raster 順序連續存放，1 word = 8 個像素，第一個像素在最低 byte（little-endian）；最後一個 word 不足 8 像素補 0"""
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    left, right = read_pgm(DATA / f"{name}_L.pgm"), read_pgm(DATA / f"{name}_R.pgm")
+    if crop:
+        left, right = left[:crop[1], :crop[0]], right[:crop[1], :crop[0]]
+        name = f"{name}_{crop[0]}x{crop[1]}"
+    with open(out / f"{name}_mem.txt", "w", newline="\n") as f:
+        for base, img in ((src_l, left), (src_r, right)):
+            flat = img.reshape(-1).astype(np.uint8)
+            flat = np.concatenate([flat, np.zeros((-len(flat)) % 8, dtype=np.uint8)])
+            for k in range(len(flat) // 8):
+                f.write(f"{base // 8 + k} " + "".join(f"{int(v):02X}" for v in flat[8 * k:8 * k + 8][::-1]) + "\n")
+    h, w = left.shape
+    print(f"{name}: {w}x{h} → {out / (name + '_mem.txt')}（SRC_L 0x{src_l:X}、SRC_R 0x{src_r:X}）")
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -234,5 +255,8 @@ if __name__ == "__main__":
         dm = int(sys.argv[4]) if len(sys.argv) > 4 else None
         cr = tuple(int(v) for v in sys.argv[5].split("x")) if len(sys.argv) > 5 else None
         cmd_stream(sys.argv[2], sys.argv[3], dm, cr)
+    elif sys.argv[1] == "memimg":      # memimg <場景> <輸出資料夾> <SRC_L> <SRC_R> [WxH]
+        cr = tuple(int(v) for v in sys.argv[6].split("x")) if len(sys.argv) > 6 else None
+        cmd_memimg(sys.argv[2], sys.argv[3], int(sys.argv[4], 0), int(sys.argv[5], 0), cr)
     else:
         sys.exit(__doc__)

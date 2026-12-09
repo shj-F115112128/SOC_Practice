@@ -2,6 +2,7 @@
 --   資料寬 64 bit；位址以 byte 計，word index = addr / 8
 --   讀取：AR 交握後等 RD_LAT clk 才送第一個 beat；beat 之間依 GAP_PCT % 機率插入空拍；一次處理一個讀取 burst
 --   寫入：AW 交握後接收 W beat（依 WSTRB 寫入），收完 WLAST 後等 WR_LAT clk 回 BRESP；一次處理一個寫入 burst
+--         WGAP_PCT % 機率在 W beat 之間插入 wready = 0（另一組亂數，不影響讀取端）
 --   讀取與寫入各自獨立，可同時進行（AXI 讀、寫 channel 本來就分開）
 --   DDR 更新：REFRESH = true 時，每 REF_PERIOD clk 有 REF_BUSY clk 不送 R beat、不收 W beat
 --   初始內容：INIT_FILE 不為空時從檔案載入（每行「word index、16 位十六進位值」），
@@ -19,6 +20,7 @@ entity axi_mem_bfm is
     RD_LAT       : natural  := 24;
     WR_LAT       : natural  := 8;
     GAP_PCT      : natural  := 0;
+    WGAP_PCT     : natural  := 0;
     REFRESH      : boolean  := true;
     REF_PERIOD   : positive := 1161;    -- 7.74 us @ 150 MHz
     REF_BUSY     : positive := 45;      -- 300 ns
@@ -71,7 +73,9 @@ begin
     variable tick  : natural := 0;
     variable inref : boolean;
     variable s1, s2 : positive := SEED;
-    variable rnd   : real;
+    variable s3, s4 : positive := SEED + 100;
+    variable rnd, wrnd : real;
+    variable wgap  : boolean;
     variable w     : std_logic_vector(63 downto 0);
     file f         : text;
     variable l     : line;
@@ -137,6 +141,11 @@ begin
       end case;
 
       ------------------------------------------------ 寫入
+      wgap := false;
+      if WGAP_PCT > 0 then
+        uniform(s3, s4, wrnd);
+        wgap := wrnd * 100.0 < real(WGAP_PCT);
+      end if;
       case ws is
         when W_IDLE =>
           if s_awvalid = '1' and s_awready = '1' then
@@ -145,7 +154,7 @@ begin
             s_awready <= '0';
             ws := W_DATA;
           end if;
-          if ws = W_DATA and not inref then s_wready <= '1'; else s_wready <= '0'; end if;
+          if ws = W_DATA and not inref and not wgap then s_wready <= '1'; else s_wready <= '0'; end if;
         when W_DATA =>
           if s_wvalid = '1' and s_wready = '1' then
             w := mem(waddr);
@@ -161,7 +170,7 @@ begin
               ws := W_LAT;
             end if;
           end if;
-          if ws = W_DATA and not inref then s_wready <= '1'; else s_wready <= '0'; end if;
+          if ws = W_DATA and not inref and not wgap then s_wready <= '1'; else s_wready <= '0'; end if;
         when W_LAT =>
           if wcnt <= 1 then
             s_bvalid <= '1';
