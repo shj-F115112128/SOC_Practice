@@ -182,8 +182,8 @@ def cmd_vectors(outdir, n=2000, seed=1):
                 a, b = int(cl[y, x]), int(cr[y, x - d])
             f.write(f"{a} {b} {bin(a ^ b).count('1')}\n")
 
-    # WTA：D 個 cost → argmin（同分取小）。D = 16 與 64 各一份
-    for dmax in (16, 64):
+    # WTA：D 個 cost → argmin（同分取小）。D = 16、64、128 各一份
+    for dmax in (16, 64, 128):
         cost = cost_volume(cl, cr, dmax)
         with open(out / f"wta_d{dmax}.txt", "w", newline="\n") as f:
             for k in range(n):

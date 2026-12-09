@@ -2,7 +2,7 @@
 # 用法：vivado -mode batch -source synth_core.tcl -tclargs <D> <時脈週期 ns>
 set D      [lindex $argv 0]
 set PERIOD [lindex $argv 1]
-if {$D eq ""}      { set D 64 }
+if {$D eq ""}      { set D 128 }
 if {$PERIOD eq ""} { set PERIOD 6.667 }
 
 set here [file dirname [file normalize [info script]]]

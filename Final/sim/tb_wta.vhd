@@ -20,7 +20,7 @@ architecture sim of tb_wta is
   signal in_valid  : std_logic := '0';
   signal costs     : std_logic_vector(D*CW-1 downto 0) := (others => '0');
   signal out_valid : std_logic;
-  signal disp      : unsigned(5 downto 0);   -- 最大 D = 64
+  signal disp      : unsigned(7 downto 0);   -- 與 stereo_core 輸出同寬，最大 D = 256
   signal min_cost  : unsigned(CW-1 downto 0);
 
   type int_mem is array (0 to 8191) of integer;
@@ -42,7 +42,7 @@ begin
   dut : entity work.wta
     generic map (D => D, CW => CW)
     port map (clk, in_valid, costs, out_valid, disp_dut, min_cost);
-  disp <= resize(disp_dut, 6);
+  disp <= resize(disp_dut, 8);
 
   drive : process
     file f     : text open read_mode is VEC_FILE;

@@ -11,11 +11,13 @@ call xelab tb_census  -s census_sim  || goto :err
 call xelab tb_hamming -s hamming_sim || goto :err
 call xelab tb_wta -generic_top "D=16" -generic_top "VEC_FILE=vectors/wta_d16.txt" -s wta16_sim || goto :err
 call xelab tb_wta -generic_top "D=64" -generic_top "VEC_FILE=vectors/wta_d64.txt" -s wta64_sim || goto :err
+call xelab tb_wta -generic_top "D=128" -generic_top "VEC_FILE=vectors/wta_d128.txt" -s wta128_sim || goto :err
 
 call xsim census_sim  -R
 call xsim hamming_sim -R
 call xsim wta16_sim   -R
 call xsim wta64_sim   -R
+call xsim wta128_sim  -R
 goto :eof
 
 :err

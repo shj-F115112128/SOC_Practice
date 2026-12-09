@@ -90,7 +90,7 @@ DDR（視差圖）← Linux 驅動程式 ← 應用程式存成深度圖
 |---|---|---|
 | `census5x5` | 2000 組（含全平、全亮、全暗等特例） | PASS |
 | `hamming24` | 2000 組 | PASS |
-| `wta` D = 16、64 | 各 2000 組（含大量同分） | PASS |
+| `wta` D = 16、64、128 | 各 2000 組（含大量同分） | PASS |
 | `pingpong_buf` bank 1、2、16、64 word | 2 張影像 × 1000 word，讀寫兩端隨機停頓 | PASS |
 
 **整張影像模擬**（`stereo_core`，與 golden model 逐像素比對）：
@@ -99,21 +99,26 @@ DDR（視差圖）← Linux 驅動程式 ← 應用程式存成深度圖
 |---|---|---|---|---|---|
 | Tsukuba | 16 | 輸入 20 % 空拍、輸出 30 % 不收 | 110,592 | 全部相同 | 159,039 |
 | Teddy | 64 | 連續輸入 | 168,750 | 全部相同 | 169,667 |
+| Teddy | 128 | 輸入 20 % 空拍、輸出 30 % 不收 | 168,750 | 全部相同 | 241,925 |
+| Cones | 128 | 連續輸入 | 168,750 | 全部相同 | 169,668 |
 
-連續輸入時約 1.005 clk 處理一個像素，多出的部分是管線填滿與最後兩列邊界。
+連續輸入時約 1.005 clk 處理一個像素，多出的部分是管線填滿與最後兩列邊界；D = 128 只多 1 clk（WTA 多一層）。
+D = 128 的期待值中約 9 % 像素的視差 ≥ 64，視差的最高位元確實有被測到。
 
-**合成與佈局繞線**（`stereo_core`，D = 64，XC7Z020，150 MHz，out-of-context）：
+**合成與佈局繞線**（`stereo_core`，XC7Z020，150 MHz，out-of-context）。本專案採用 D = 128，D = 64 列出供 PPA 比較：
 
-| 項目 | 結果 |
-|---|---|
-| 時序 | WNS +0.177 ns（達成 150 MHz） |
-| LUT | 4,296（8.1 %） |
-| FF | 3,879（3.6 %） |
-| BRAM | 8 個 RAMB18（line buffer） |
-| DSP | 0 |
-| 功耗（Vivado 估計） | 0.136 W（動態 0.032 W） |
+| 項目 | D = 64 | D = 128 |
+|---|---|---|
+| 時序 | WNS +0.177 ns | WNS +0.101 ns（皆達成 150 MHz） |
+| LUT | 4,296（8.1 %） | 8,873（16.7 %） |
+| FF | 3,879（3.6 %） | 7,143（6.7 %） |
+| BRAM | 8 個 RAMB18（line buffer） | 8 個 RAMB18（不隨 D 增加） |
+| DSP | 0 | 0 |
+| 功耗（Vivado 估計） | 0.136 W（動態 0.032 W） | 0.152 W（動態 0.048 W） |
 
-150 MHz 下一張 Teddy 約 1.13 ms（169,667 clk × 6.67 ns）。
+LUT、FF 約隨 D 線性增加（D 個 Hamming 與右圖特徵碼延遲線），BRAM 只與影像寬度有關。D = 128 的關鍵路徑是延遲線的
+致能訊號（扇出 3,242，繞線 5.8 ns），整合進完整系統時需注意。150 MHz 下一張 Teddy 約 1.13 ms（169,667 clk × 6.67 ns），
+處理速度與 D 無關。
 
 ## 執行方式
 
@@ -131,7 +136,7 @@ run_core.bat         # stereo_core 整張影像模擬（先產生串流向量）
 run_reader.bat       # DDR 讀取端 + PingPong + AXI 記憶體模型（PingPong bank 8 / 16 / 32 / 64 word）
 
 cd ../syn
-vivado -mode batch -source synth_core.tcl -tclargs 64 6.667   # D = 64、150 MHz 合成
+vivado -mode batch -source synth_core.tcl -tclargs 128 6.667  # D = 128、150 MHz 合成（D = 64 比較用：-tclargs 64 6.667）
 ```
 
 ## 進度

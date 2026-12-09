@@ -18,7 +18,7 @@ use ieee.numeric_std.all;
 
 entity stereo_core is
   generic (
-    D     : positive := 16;     -- 視差數，2 的次方
+    D     : positive := 128;    -- 視差數，2 的次方（專案定案 D = 128）
     MAX_W : positive := 1280    -- 最大寬度（line buffer 深度），Pcam 1280×720
   );
   port (
