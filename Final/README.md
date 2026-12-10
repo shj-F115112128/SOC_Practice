@@ -2,8 +2,8 @@
 
 平台：Zybo Z7-20（Zynq-7000, XC7Z020），開發環境 Vivado 2018.2，Linux 4.9（沿用 HW3、HW4 的環境）。
 
-> 進行中。整個 IP（`stereo_ip`：運算核心、AXI4 讀取 / 寫入 Master、AXI4-Lite 暫存器）已完成 RTL、模擬驗證與合成；
-> Block Design、Linux 驅動程式、上板量測尚未完成，見[進度](#進度)。
+> 進行中。整個 IP（`stereo_ip`：運算核心、AXI4 讀取 / 寫入 Master、AXI4-Lite 暫存器）已完成 RTL、模擬驗證、合成，
+> 並在 Zybo Z7-20 上以 bare-metal 程式與 Linux 驅動程式驗證；雙 USB 攝影機即時串流進行中，見[進度](#進度)。
 
 ## 題目
 
@@ -212,6 +212,22 @@ DDR 不被寫入），再跑一次確認能恢復。PC 端另外經 JTAG 讀回�
 約 27 clk（實際 DDR 與 AXI Interconnect 的延遲），IN_WAIT 仍只有開頭等第一批資料，真實 DDR 沒有拖慢運算核心。
 實際時間 = CYCLES ÷ 142.857 MHz（ARM 計時器量到 1,190 μs，與 169,831 clk 相符）。
 
+**Linux 驅動程式驗證**（Zybo Z7-20，Linux 4.9，[`driver/`](driver/)）：`stereo.ko` 為 platform driver，由 device tree
+節點（[`driver/stereo-node.dtsi`](driver/stereo-node.dtsi)）取得暫存器位址與中斷，配置三塊 1 MB 實體連續 DMA 緩衝區
+（左圖、右圖、視差圖）供 `mmap`；`ioctl(STEREO_IOC_RUN)` 設定寬高、啟動，等中斷後回傳狀態與 PPA 計數器。
+應用程式 [`driver/stereo_app.c`](driver/stereo_app.c) 讀入左右圖、呼叫驅動程式，並與 golden 視差及 ARM 軟體計算結果比對：
+
+| 影像 | 結果（每張連跑 2 次） | CYCLES | 驅動程式呼叫時間（ioctl） | ARM 軟體 |
+|---|---|---|---|---|
+| Tsukuba 384 × 288 | 0 / 110,592 像素不同 | 111,559 | 835 μs | — |
+| Teddy 450 × 375 | 0 / 168,750 像素不同 | 169,830 | 1,237 μs | 862.9 ms（與硬體 0 像素不同） |
+| Cones 450 × 375 | 0 / 168,750 像素不同 | 169,833 | 1,231 μs | — |
+
+**攝影機串流**（Logitech C270，640 × 360 YUYV，30 fps）：[`driver/cam_stream.c`](driver/cam_stream.c) 以 V4L2 擷取
+（[`driver/v4l2_cam.c`](driver/v4l2_cam.c)，關閉自動曝光優先以維持 fps），取 Y 成灰階後同時當左右圖送進 `stereo_ip`；
+左右圖相同時視差應全為 0，用來檢查擷取到硬體的整條路徑。連續 300 張：約 29.8 fps、0 張掉格、灰階轉換 1.92 ms、
+硬體 1.68 ms（231,896 clk，1.007 clk / 像素），300 張視差全為 0。
+
 ## 執行方式
 
 需要 Vivado 2018.2、Python 3（`numpy`、`Pillow`）。
@@ -256,11 +272,12 @@ python sw/run_board.py <build> teddy --com COM4                      # JTAG 下�
 | AXI4 讀取（含左右讀取排程）與 AXI 記憶體模型 | 完成（模擬） |
 | AXI4 寫入（`ddr_writer`）、AXI4-Lite Slave 與中斷（`stereo_regs`） | 完成（模擬） |
 | 頂層 `stereo_ip` 整合（unpack / pack、PPA 計數器）與整張影像 AXI 模擬、合成 | 完成（模擬） |
-| UVC 攝影機驅動程式模組（`uvcvideo.ko`、`videobuf2-vmalloc.ko`，USB 攝影機備用） | 已編譯，未上板 |
+| UVC 攝影機驅動程式模組（`uvcvideo.ko`、`videobuf2-vmalloc.ko`） | 完成（C270 上板，640 × 360 YUYV 約 30 fps） |
 | 代價聚合 RTL | 未開始 |
 | Block Design（PS + `stereo_ip`）與 bare-metal 上板驗證 | 完成（Tsukuba、Teddy、Cones 逐像素相同） |
-| Linux 驅動程式（`stereo.ko`）與應用程式 | 未開始 |
-| Pcam 按鈕快門擷取（平移拍攝左右圖）、測距 | 未開始 |
+| Linux 驅動程式（`stereo.ko`）與應用程式（`stereo_app`） | 完成（Tsukuba、Teddy、Cones 逐像素相同） |
+| 單顆攝影機串流（`cam_stream`：V4L2 擷取 → 灰階 → `stereo_ip`） | 完成（約 30 fps，硬體每張 1.68 ms） |
+| 雙 USB 攝影機同時串流、棋盤格校正、測距與精度實測 | 進行中 |
 | 結果輸出：UART（距離）、SD（深度圖）、HDMI、Ethernet（設定 IP / mask / gateway，以 TCP 傳送到電腦） | 未開始 |
 | 技術文件（Specifications、Breakdown、Design、Verification）、PPA 分析 | 未開始 |
 
@@ -273,6 +290,7 @@ Final/
 ├─ rtl/     census5x5、hamming24、wta、line_buffer5、stereo_core、pingpong_buf、ddr_reader、ddr_writer、stereo_regs、stereo_ip（頂層）
 ├─ sim/     testbench、AXI 記憶體模型（axi_mem_bfm）、單元測試向量、run_*.bat
 ├─ linux/   UVC 驅動程式模組與編譯腳本 build_uvc.sh
+├─ driver/  stereo.c / stereo.h（Linux 驅動程式）、stereo_app.c、v4l2_cam.c / .h、cam_stream.c、Makefile、stereo-node.dtsi
 ├─ syn/     synth_core.tcl、synth_ip.tcl
 ├─ vivado/  build_bd.tcl（Zybo Z7-20 Block Design）、board/（Digilent Zybo Z7-20 board file）
 └─ sw/      stereo_test.c（bare-metal 上板測試）、build_sw.tcl、run_board.tcl、run_board.py

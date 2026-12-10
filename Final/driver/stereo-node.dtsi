@@ -1,0 +1,16 @@
+/*
+ * stereo_ip 的 device tree 節點，加在 Zybo Z7-20 device tree 的 amba_pl 底下
+ *   reg         AXI4-Lite 暫存器（GP0，0x43C00000，64 KB）
+ *   interrupts  IRQ_F2P[0] = GIC ID 61 = SPI 29，level high（4）
+ *   clocks      FCLK0（clkc 15），PL 時脈 142.857 MHz
+ * stereo_ip 經 HP0 存取 DDR，DMA 緩衝區由 driver 從 CMA 配置，device tree 不必另外保留記憶體
+ */
+&amba_pl {
+	stereo@43c00000 {
+		compatible = "nkust,stereo-ip-1.0";
+		reg = <0x43c00000 0x10000>;
+		interrupt-parent = <&intc>;
+		interrupts = <0 29 4>;
+		clocks = <&clkc 15>;
+	};
+};
