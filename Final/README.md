@@ -27,7 +27,7 @@
 
 ![Teddy 視差結果](result/teddy_result.png)
 
-Teddy 影像 [2]（450 × 375，D = 128）。上排為輸入影像與資料集提供的正確視差；下排為計算結果，聚合後錯誤像素由 56.1 % 降為 17.5 %。
+Teddy 影像 [[2]](#ref-2)（450 × 375，D = 128）。上排為輸入影像與資料集提供的正確視差；下排為計算結果，聚合後錯誤像素由 56.1 % 降為 17.5 %。
 下排左、中與 FPGA 輸出逐像素相同；右圖再以左右一致性檢查去除兩次結果不一致的像素。
 
 **目錄**：[1 規格](#1-規格specifications)｜[2 分析](#2-分析analysis)｜[3 設計](#3-設計design)｜[4 程式碼](#4-程式碼code)｜[5 驗證](#5-驗證verification)｜[進度](#進度)
@@ -42,7 +42,7 @@ Teddy 影像 [2]（450 × 375，D = 128）。上排為輸入影像與資料集�
 |---|---|
 | 焦距 f、基線 B（baseline） | 鏡頭焦距（以像素表示）、兩台相機的間距，用於將視差換算為距離 |
 
-左、右兩台相機拍同一個場景，同一個點在兩張影像中的水平位置差稱為視差（disparity）d。物體越近，視差越大 [4]：
+左、右兩台相機拍同一個場景，同一個點在兩張影像中的水平位置差稱為視差（disparity）d。物體越近，視差越大 [[4]](#ref-4)：
 
 ```
 距離 Z = f × B / d        f：焦距（像素）　B：兩相機間距（基線，baseline）　d：視差（像素）
@@ -77,10 +77,10 @@ Teddy 影像 [2]（450 × 375，D = 128）。上排為輸入影像與資料集�
 
 | 介面 | 規格 |
 |---|---|
-| AXI4-Lite Slave [6] | 32 bit，經 M_AXI_GP0，位址 0x43C00000 |
-| AXI4 Master [6] | 64 bit，經 S_AXI_HP0 存取 DDR，影像起始位址 256 B 對齊 |
+| AXI4-Lite Slave [[6]](#ref-6) | 32 bit，經 M_AXI_GP0，位址 0x43C00000 |
+| AXI4 Master [[6]](#ref-6) | 64 bit，經 S_AXI_HP0 存取 DDR，影像起始位址 256 B 對齊 |
 | 中斷 | 高準位觸發（level-high），IRQ_F2P[0]（GIC ID 61） |
-| 運算核心 | AXI4-Stream [7]：輸入左右像素各 8 bit，輸出視差 8 bit |
+| 運算核心 | AXI4-Stream [[7]](#ref-7)：輸入左右像素各 8 bit，輸出視差 8 bit |
 
 ---
 
@@ -140,10 +140,10 @@ Hamming、聚合、WTA 都要對每個像素重複 128 次，佔一般 C 時間�
 
 ### 2.2 演算法
 
-替每個像素算出描述周圍紋理的特徵碼，再找出右圖中特徵碼最相似的位置。各步驟只用比較器與加法器，不需乘法器，適合硬體實作 [5]。
+替每個像素算出描述周圍紋理的特徵碼，再找出右圖中特徵碼最相似的位置。各步驟只用比較器與加法器，不需乘法器，適合硬體實作 [[5]](#ref-5)。
 逐位元定義見參考模型 [`model/stereo_golden.py`](model/stereo_golden.py)。
 
-**步驟 1：Census 轉換（特徵碼）[3]**　取 5 × 5 視窗，24 個鄰居依序與中心比較，比中心暗記 1，否則記 0。例（中心值 100）：
+**步驟 1：Census 轉換（特徵碼）[[3]](#ref-3)**　取 5 × 5 視窗，24 個鄰居依序與中心比較，比中心暗記 1，否則記 0。例（中心值 100）：
 
 ```
  灰階值                     比較結果（● 為中心）
@@ -191,9 +191,9 @@ C(d) : 12 10  7  1  6  1  9 11      → 視差 = 3
 |---|---|
 | DLIM | 搜尋上限，只比較 d ≤ DLIM；0 表示不限制 |
 | 遮蔽區（occlusion） | 只有一台相機看得到的區域，沒有對應點可找 |
-| Middlebury | 公開的立體視覺資料集，提供左右影像與正確視差 [1][2] |
+| Middlebury | 公開的立體視覺資料集，提供左右影像與正確視差 [[1]](#ref-1)[[2]](#ref-2) |
 
-以 Middlebury 資料集 [1][2] 的正確視差評估，數值為誤差大於 1 像素的比例（bad pixel %，越低越好）：
+以 Middlebury 資料集 [[1]](#ref-1)[[2]](#ref-2) 的正確視差評估，數值為誤差大於 1 像素的比例（bad pixel %，越低越好）：
 
 | 影像 | D | 不做代價聚合 | 9 × 9 代價聚合 |
 |---|---|---|---|
@@ -213,8 +213,8 @@ C(d) : 12 10  7  1  6  1  9 11      → 視差 = 3
 |---|---|
 | 次像素內插（sub-pixel interpolation） | 估計小數視差，以提高距離精度（本專案未實作） |
 
-公式 Z = f × B / d 本身是幾何關係，誤差來自 f、B（以棋盤格校正 [9] 求得）與 d（整數，有 ±0.5 像素的量化誤差）。
-視差量化造成的距離誤差為 ΔZ ≈ 0.5 × Z² / (f × B) [8]。以校正結果 f = 416 像素、B = 7.46 cm（320 × 240）計算：
+公式 Z = f × B / d 本身是幾何關係，誤差來自 f、B（以棋盤格校正 [[9]](#ref-9) 求得）與 d（整數，有 ±0.5 像素的量化誤差）。
+視差量化造成的距離誤差為 ΔZ ≈ 0.5 × Z² / (f × B) [[8]](#ref-8)。以校正結果 f = 416 像素、B = 7.46 cm（320 × 240）計算：
 
 | 距離 Z | 視差 d | 量化誤差 | 相對誤差 |
 |---|---|---|---|
@@ -342,9 +342,9 @@ DDR → `ddr_reader` → PingPong（左、右）→ `stereo_core` → PingPong�
 | 步驟 | 執行者 | 方法 |
 |---|---|---|
 | 1. 擷取 | ARM | 兩台 USB 攝影機依時間戳配對，相差超過半個畫格週期即不採用 |
-| 2. 校正 | ARM | 依棋盤格校正 [9] 產生的查表，以雙線性內插取樣（[`calib/`](calib/)） |
+| 2. 校正 | ARM | 依棋盤格校正 [[9]](#ref-9) 產生的查表，以雙線性內插取樣（[`calib/`](calib/)） |
 | 3. 立體匹配 | FPGA | 以左圖為基準計算視差 |
-| 4. 左右一致性檢查 | FPGA + ARM | 再以右圖為基準計算一次，兩次結果相差超過 1 像素者視為不可靠 [4] |
+| 4. 左右一致性檢查 | FPGA + ARM | 再以右圖為基準計算一次，兩次結果相差超過 1 像素者視為不可靠 [[4]](#ref-4) |
 | 5. 距離 | ARM | 取畫面中央區域視差的主要峰值，換算 Z = f × B / d |
 | 6. 顯示處理（`-E`，[`driver/refine.c`](driver/refine.c)） | ARM（NEON） | 時間濾波 → 去除小雜點 → 補洞 → 依左影像亮度修正邊緣；補上的值只供顯示，距離只採用通過一致性檢查的像素 |
 | 7. 顯示 | ARM + FPGA | 寫入 DDR 畫面緩衝區（左影像、視差疊左影像、FPGA 原始視差、處理後視差），經 VDMA → rgb2dvi → HDMI，800 × 600 @ 60 Hz |
@@ -563,15 +563,15 @@ D 加倍時 LUT、FF 約加倍，BRAM 與處理速度不變。記憶體存取：
 
 ## 參考資料
 
-1. D. Scharstein and R. Szeliski, "A taxonomy and evaluation of dense two-frame stereo correspondence algorithms,"
+1. <a id="ref-1"></a>D. Scharstein and R. Szeliski, ["A taxonomy and evaluation of dense two-frame stereo correspondence algorithms,"](https://doi.org/10.1023/A:1014573219977)
    *Int. J. Comput. Vis.*, vol. 47, no. 1–3, pp. 7–42, 2002.
-2. D. Scharstein and R. Szeliski, "High-accuracy stereo depth maps using structured light," in *Proc. IEEE CVPR*, 2003, pp. 195–202.
-3. R. Zabih and J. Woodfill, "Non-parametric local transforms for computing visual correspondence," in *Proc. ECCV*, 1994, pp. 151–158.
-4. R. Szeliski, *Computer Vision: Algorithms and Applications*, 2nd ed. Cham, Switzerland: Springer, 2022.
-5. S. Jin *et al.*, "FPGA design and implementation of a real-time stereo vision system," *IEEE Trans. Circuits Syst. Video
+2. <a id="ref-2"></a>D. Scharstein and R. Szeliski, ["High-accuracy stereo depth maps using structured light,"](https://doi.org/10.1109/CVPR.2003.1211354) in *Proc. IEEE CVPR*, 2003, pp. 195–202.
+3. <a id="ref-3"></a>R. Zabih and J. Woodfill, ["Non-parametric local transforms for computing visual correspondence,"](https://doi.org/10.1007/BFb0028345) in *Proc. ECCV*, 1994, pp. 151–158.
+4. <a id="ref-4"></a>R. Szeliski, [*Computer Vision: Algorithms and Applications*](https://doi.org/10.1007/978-3-030-34372-9), 2nd ed. Cham, Switzerland: Springer, 2022.
+5. <a id="ref-5"></a>S. Jin *et al.*, ["FPGA design and implementation of a real-time stereo vision system,"](https://doi.org/10.1109/TCSVT.2009.2026831) *IEEE Trans. Circuits Syst. Video
    Technol.*, vol. 20, no. 1, pp. 15–26, 2010.（以 FPGA 實作 Census 立體匹配的例子）
-6. ARM, *AMBA AXI and ACE Protocol Specification*, ARM IHI 0022E, 2013.
-7. ARM, *AMBA 4 AXI4-Stream Protocol Specification*, ARM IHI 0051A, 2010.
-8. D. Gallup, J.-M. Frahm, P. Mordohai, and M. Pollefeys, "Variable baseline/resolution stereo," in *Proc. IEEE CVPR*, 2008.
-9. Z. Zhang, "A flexible new technique for camera calibration," *IEEE Trans. Pattern Anal. Mach. Intell.*, vol. 22, no. 11,
+6. <a id="ref-6"></a>ARM, [*AMBA AXI and ACE Protocol Specification*](https://developer.arm.com/documentation/ihi0022/e/), ARM IHI 0022E, 2013.
+7. <a id="ref-7"></a>ARM, [*AMBA 4 AXI4-Stream Protocol Specification*](https://developer.arm.com/documentation/ihi0051/a/), ARM IHI 0051A, 2010.
+8. <a id="ref-8"></a>D. Gallup, J.-M. Frahm, P. Mordohai, and M. Pollefeys, ["Variable baseline/resolution stereo,"](https://doi.org/10.1109/CVPR.2008.4587671) in *Proc. IEEE CVPR*, 2008.
+9. <a id="ref-9"></a>Z. Zhang, ["A flexible new technique for camera calibration,"](https://doi.org/10.1109/34.888718) *IEEE Trans. Pattern Anal. Mach. Intell.*, vol. 22, no. 11,
    pp. 1330–1334, 2000.
