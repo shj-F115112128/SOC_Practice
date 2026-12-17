@@ -1,8 +1,8 @@
-# driver（stereo.c -> stereo.ko）+ application（stereo_app、cam_stream、stereo_cam）
+# driver（stereo.c -> stereo.ko）+ application（stereo_app、stereo_prof、cam_stream、stereo_cam）
 #
 #   make            兩個都編
 #   make module     只編 driver
-#   make app        只編 application（stereo_app、cam_stream、stereo_cam）
+#   make app        只編 application（stereo_app、stereo_prof、cam_stream、stereo_cam）
 #   make clean
 #
 # KDIR 指到已經編過的 kernel 原始碼（HW4/kernel/build_kernel.sh 產生，Zybo 與 EGO-XZ7 用同一個 4.9 kernel），
@@ -31,10 +31,13 @@ all: module app
 module:
 	$(MAKE) -C $(KDIR) M=$(PWD) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) modules
 
-app: stereo_app cam_stream stereo_cam calib_cam
+app: stereo_app stereo_prof cam_stream stereo_cam calib_cam
 
 stereo_app: stereo_app.c stereo.h stereo_agg.h
 	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -o $@ stereo_app.c
+
+stereo_prof: stereo_prof.c
+	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -o $@ stereo_prof.c
 
 cam_stream: cam_stream.c v4l2_cam.c v4l2_cam.h stereo.h
 	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -o $@ cam_stream.c v4l2_cam.c
@@ -47,6 +50,6 @@ calib_cam: calib_cam.c v4l2_cam.c v4l2_cam.h
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(PWD) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) clean
-	rm -f stereo_app cam_stream stereo_cam calib_cam
+	rm -f stereo_app stereo_prof cam_stream stereo_cam calib_cam
 
 endif

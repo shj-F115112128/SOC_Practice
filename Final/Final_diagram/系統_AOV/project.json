@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "aov-project/1.0",
+  "draft": false,
+  "rootGraphId": "SYS",
+  "document": {
+    "schemaVersion": "aov/2.0",
+    "meta": {
+      "id": "stereo-system",
+      "title": "雙眼立體視覺深度估測系統",
+      "defaultLevel": "SYS",
+      "description": "320 × 240、左右一致性檢查、9 × 9 聚合、顯示處理。1 tick = 0.1 ms，L 為板子實測 450 對的平均值；II = 333 tick（30 fps）。"
+    },
+    "parameters": {},
+    "clockDomains": [
+      {
+        "id": "tick",
+        "frequencyHz": 10000
+      }
+    ],
+    "workload": {},
+    "dataObjects": [
+      {
+        "id": "yl",
+        "name": "左攝影機 YUYV 畫格（320 × 240）",
+        "type": "unsigned",
+        "width": 16,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "yr",
+        "name": "右攝影機 YUYV 畫格",
+        "type": "unsigned",
+        "width": 16,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "gl",
+        "name": "校正後左圖（灰階）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "gr",
+        "name": "校正後右圖（灰階）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "dl",
+        "name": "以左圖為基準的視差",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "dr",
+        "name": "以右圖為基準的視差",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "dc",
+        "name": "通過左右一致性檢查的視差（0 = 無效）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "z",
+        "name": "中央區域距離 Z",
+        "type": "unsigned",
+        "width": 32,
+        "shape": []
+      },
+      {
+        "id": "ds",
+        "name": "處理後視差（時間濾波、補洞、邊緣修正）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "fb",
+        "name": "HDMI 畫面（800 × 600 RGB）",
+        "type": "unsigned",
+        "width": 24,
+        "shape": [
+          600,
+          800
+        ]
+      }
+    ],
+    "refinements": [],
+    "transformations": [],
+    "states": [],
+    "operationCatalog": [],
+    "presentation": {
+      "positions": {},
+      "groups": []
+    },
+    "extensions": {}
+  },
+  "graphs": [
+    {
+      "id": "SYS",
+      "file": "graphs/SYS.json"
+    }
+  ]
+}

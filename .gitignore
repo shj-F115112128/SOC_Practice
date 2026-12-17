@@ -50,6 +50,8 @@ __pycache__/
 Final/calib/calib_photos*/
 Final/calib/calib_out*/
 Final/driver/stereo_app
+Final/driver/stereo_prof
+Final/sim/log/
 Final/driver/cam_stream
 Final/driver/stereo_cam
 Final/driver/calib_cam

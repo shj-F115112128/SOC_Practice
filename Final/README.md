@@ -5,7 +5,7 @@
 
 | 成果 | 數值 |
 |---|---|
-| 速度（Teddy 450 × 375，D = 128） | ARM 862.9 ms → FPGA 1.24 ms，**約 700 倍** |
+| 速度（Teddy 450 × 375，D = 128） | FPGA 1.24 ms；ARM 一般 C 862.9 ms（**約 700 倍**）、ARM NEON 最佳化 127.4 ms（**約 100 倍**） |
 | 正確性 | Tsukuba、Teddy、Cones 上板結果與參考模型**逐像素相同** |
 | 匹配品質（Teddy，D = 128） | 9 × 9 代價聚合使錯誤像素由 56.1 % 降為 **17.5 %**，處理時間只增加 1 % |
 | 即時系統 | 兩台 USB 攝影機 320 × 240，約 30 對 / 秒，HDMI 顯示視差圖與距離 |
@@ -61,24 +61,48 @@
 
 ## 2. 分析（Analysis）
 
-### 2.1 運算量與軟硬體分工
+### 2.1 運算量、Profiling 與軟硬體分工
 
 影像已校正時，同一個點必在同一列，因此左圖 (x, y) 只需和右圖同一列的 D 個候選位置比較，本專案 D = 128。
 640 × 360 一張需 230,400 × 128 = 2,949 萬次比對，30 fps 為**每秒 8.8 億次**。
 
-| 實作（D = 128） | Teddy 450 × 375 | 攝影機 640 × 360 |
+**Profiling：立體匹配內部**　以 [`driver/stereo_prof.c`](driver/stereo_prof.c) 在 ARM（單執行緒，`-O2`）逐步計時，Teddy 450 × 375，
+結果與參考模型逐像素相同：
+
+| 步驟 | 一般 C | NEON | 對應硬體 |
+|---|---|---|---|
+| Census | 126.5 ms（7.1 %） | 12.2 ms（2.4 %） | `census5x5` ×2 |
+| Hamming | 700.8 ms（39.3 %） | 49.5 ms（9.6 %） | `hamming24` ×128 |
+| 9 × 9 代價聚合 | 746.3 ms（41.9 %） | 329.0 ms（64.0 %） | `cost_aggr9` |
+| WTA | 209.1 ms（11.7 %） | 123.3 ms（24.0 %） | `wta` |
+| 合計 | 1,782.6 ms | 513.9 ms | **1.20 ms**（1,485 倍、428 倍） |
+| 合計（不聚合） | 996.7 ms | 127.4 ms | **1.19 ms**（838 倍、107 倍） |
+
+本程式為了分開計時，先把代價寫入記憶體，因此不聚合時比 `stereo_app -s`（862.9 ms，邊算邊比較）慢。
+Hamming、聚合、WTA 都要對每個像素重複 128 次，佔一般 C 時間的 93 %，是主要加速對象；硬體將 128 份平行展開，四個步驟以管線同時進行。
+
+**Profiling：整個系統**　320 × 240、一對影像，左右各匹配一次，各步驟耗時：
+
+| 步驟 | 匹配用一般 C | 匹配用 NEON | 匹配用 FPGA（本專案） |
+|---|---|---|---|
+| 立體匹配 ×2 | 1,569 ms（97 %） | 434 ms（91 %） | **1.1 ms（2 %）** |
+| 資料複製、翻轉、驅動程式 | — | — | 2.5 ms |
+| 影像校正 | 8.6 ms | 8.6 ms | 8.6 ms |
+| 一致性檢查、距離 | 3.5 ms | 3.5 ms | 3.5 ms |
+| 顯示處理、畫面合成 | 33.3 ms | 33.3 ms | 33.3 ms |
+
+匹配以外的步驟為板子上即時系統 450 對影像的平均；前兩欄由各步驟時間組合而成。即使使用 NEON，匹配仍超過畫格週期 33.3 ms 的 10 倍。
+改用 FPGA 後，其餘步驟由兩個 CPU 核心重疊執行，系統可達約 30 對 / 秒。
+
+**軟硬體分工**
+
+| 步驟 | 執行者 | 理由 |
 |---|---|---|
-| ARM Cortex-A9（單執行緒） | 862.9 ms | 約 1.18 s（依像素數換算） |
-| FPGA `stereo_ip`（含驅動程式呼叫） | 1.24 ms | 1.68 ms |
-
-兩者皆不做代價聚合，演算法相同。軟體每秒約 1 張，無法即時；硬體只佔每張 33 ms 的約 5 %。因此分工為：
-
-| 步驟 | 執行者 |
-|---|---|
-| 擷取影像、轉灰階、校正、寫入 DDR | ARM（Linux 應用程式） |
-| 立體匹配（含代價聚合），輸出視差圖 | **FPGA（`stereo_ip`）** |
-| 去除不可靠的像素、換算距離、組合畫面 | ARM（Linux 應用程式） |
-| HDMI 輸出 | FPGA（VDMA 從 DDR 讀取畫面） |
+| 擷取影像、配對 | ARM | 需要 USB 與 V4L2 驅動程式，流程控制多、運算少 |
+| 影像校正 | ARM | 每像素只算一次，兩個核心 8.6 ms 可完成；查表大小隨影像改變 |
+| 立體匹配（含代價聚合） | **FPGA（`stereo_ip`）** | 每像素重複 128 次、運算規則固定、只用整數加法與比較，可完全平行 |
+| 一致性檢查、距離、顯示處理 | ARM | 運算量小或規則常調整，軟體修改容易 |
+| HDMI 輸出 | FPGA（VDMA） | 像素時脈固定為 40 MHz，不可中斷 |
 
 ### 2.2 演算法
 
@@ -165,8 +189,8 @@ C(d) : 12 10  7  1  6  1  9 11      → 視差 = 3
 
 ## 3. 設計（Design）
 
-圖檔在 [`Final_diagram/`](Final_diagram/)，涵蓋 `stereo_ip` 基本架構與其 Block Design，不含代價聚合、雙攝影機與 HDMI（見 3.7、3.8）。`*.drawio.png` 可用 draw.io 開啟編輯，
-AOV 為 [AoV-Studio](https://github.com/AIIAStudents/AoV-Studio) 專案。
+圖檔在 [`Final_diagram/`](Final_diagram/)。3.1 ~ 3.4 為 `stereo_ip` 基本架構（不含代價聚合），整個系統（雙攝影機、代價聚合、HDMI）的設計圖見 3.9。
+`*.drawio.png` 可用 draw.io 開啟編輯，AOV 為 [AoV-Studio](https://github.com/AIIAStudents/AoV-Studio) 專案。
 
 ### 3.1 電路圖（方塊圖）
 
@@ -255,7 +279,7 @@ DDR → `ddr_reader` → PingPong（左、右）→ `stereo_core` → PingPong�
 | 橫向 9 行 | 128 個累加器，A(x) = A(x − 1) + V(x) − V(x − 9) |
 | 影像邊界 | 影像外與四周 2 像素的代價視為 0 |
 | 收尾 | 輸入結束後再推進 4W + 4 個空位置，送出最後 4 列的結果 |
-| 時序 | 使用 BRAM 輸出暫存器、加法分級；扇出大的控制訊號每 32 個 d 複製一份 |
+| 時序 | 使用 BRAM 輸出暫存器、加法分級；扇出大的控制訊號每 8 個 d 複製一份 |
 
 ### 3.8 雙攝影機系統（[`driver/stereo_cam.c`](driver/stereo_cam.c)）
 
@@ -271,6 +295,33 @@ DDR → `ddr_reader` → PingPong（左、右）→ `stereo_core` → PingPong�
 
 HDMI 畫面緩衝區位於 0x3F000000，需在 device tree 以 `reserved-memory` 保留 16 MB。
 
+### 3.9 整個系統的設計圖
+
+**Breakdown**
+
+![系統 Breakdown](Final_diagram/系統_Breakdown.drawio.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_Breakdown.drawio.png)
+
+**方塊圖**　影像經 USB 進入 DDR，`stereo_ip` 由 HP0 讀寫，VDMA 由 HP1 讀出畫面緩衝區並輸出到 HDMI。
+
+![系統方塊圖](Final_diagram/系統_方塊圖.drawio.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_%E6%96%B9%E5%A1%8A%E5%9C%96.drawio.png)
+
+**FSM**　主迴圈負責量測，顯示由另一條 thread 執行，兩者以「最新影像」交換，顯示較慢時不影響量測。
+
+![系統 FSM](Final_diagram/系統_FSM.drawio.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_FSM.drawio.png)
+
+**Timespec**　板子實測 450 對影像的平均時間；START、BUSY、irq 的起點為示意。
+
+![系統 Timespec](Final_diagram/系統_Timespec.drawio.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_Timespec.drawio.png)
+
+**AOV**　L、II 的單位為 0.1 ms；II = 333 即畫格週期 33.3 ms。
+
+![系統 AOV](Final_diagram/系統_AOV.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_AOV.png)
+
 ---
 
 ## 4. 程式碼（Code）
@@ -280,11 +331,11 @@ Final/
 ├─ model/          參考模型、測試向量產生
 ├─ data/           Middlebury 影像（*_L、*_R）、正確視差（*_gt）、參考模型輸出（*_disp*）
 ├─ rtl/            VHDL 設計
-├─ sim/            testbench、AXI 記憶體模型、run_*.bat
+├─ sim/            testbench、AXI 記憶體模型、run_all.py、run_*.bat
 ├─ syn/            合成腳本
 ├─ vivado/         Zybo Z7-20 Block Design
 ├─ sw/             bare-metal 上板測試
-├─ driver/         Linux 驅動程式、應用程式（stereo_app、cam_stream、stereo_cam、calib_cam）
+├─ driver/         Linux 驅動程式、應用程式（stereo_app、stereo_prof、cam_stream、stereo_cam、calib_cam）
 ├─ calib/          雙攝影機棋盤格校正、校正查表產生
 ├─ linux/          UVC 攝影機驅動程式模組
 ├─ Final_diagram/  設計圖
@@ -294,8 +345,8 @@ Final/
 ```
 # 參考模型、模擬、合成（Vivado 2018.2，Python 3 + numpy、Pillow）
 python model/stereo_golden.py run teddy --aggr
-cd sim && run_units.bat && run_ip.bat                       # 單元模擬、整個 IP 模擬（代價聚合：run_aggr.bat）
-cd ../syn && vivado -mode batch -source synth_ip.tcl -tclargs 128 6.667
+python sim/run_all.py                                       # 全部 RTL 模擬；--quick 只跑單元測試與小影像
+cd syn && vivado -mode batch -source synth_ip.tcl -tclargs 128 6.667
 
 # bare-metal 上板（於 Final/ 執行，<build> 為輸出資料夾）
 vivado -mode batch -source vivado/build_bd.tcl -tclargs <build>
@@ -306,6 +357,7 @@ python sw/run_board.py <build> teddy --com COM4
 # Linux（板子上）
 insmod stereo.ko
 ./stereo_app run teddy_L.bin teddy_R.bin out.bin -w 450 -h 375 -e teddy_d128_exp.bin -n 2 -s
+./stereo_prof teddy_L.bin teddy_R.bin -w 450 -h 375 -A -N          # 軟體 profiling（-A 聚合、-N NEON）
 insmod videobuf2-vmalloc.ko; insmod uvcvideo.ko
 ./cam_stream -d /dev/video0 -w 640 -h 360 -f 30 -n 300 -x
 
@@ -337,13 +389,18 @@ python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      #
 
 ### 5.2 模擬
 
-| 對象 | 測試內容 | 結果 |
-|---|---|---|
-| `census5x5`、`hamming24`、`wta` | 各 2000 組參考模型向量 | PASS |
-| `pingpong_buf`、`ddr_writer` | 讀寫兩端隨機停頓、最後 word 不足 8 byte | PASS |
-| `stereo_regs` | 讀寫、W1C、中斷遮罩、錯誤設定、聚合設定 | PASS |
-| `stereo_core` + 聚合 | Tsukuba、Teddy（隨機空拍與輸出停頓）、Cones（DLIM = 47） | 逐像素相同 |
-| `stereo_ip` 整張影像 | Tsukuba（20 % 隨機空拍）、Teddy、Teddy + 聚合（20 % 隨機空拍，DLIM = 63），每組連跑 2 次 | 逐像素相同 |
+`python sim/run_all.py` 依序執行下列腳本，列出每項 PASS / FAIL。測試流程：參考模型產生輸入與期待值 → testbench 送入 RTL → 逐筆自動比對。
+
+| 腳本（`sim/`） | 對象 | 測試內容 | 模擬次數 | 結果 |
+|---|---|---|---|---|
+| `run_units.bat` | `census5x5`、`hamming24`、`wta` | 各 2000 組參考模型向量 | 5 | PASS |
+| `run_pingpong.bat` | `pingpong_buf` | 讀寫兩端隨機停頓，BANK = 1、2、16、64 | 4 | PASS |
+| `run_regs.bat` | `stereo_regs` | 讀寫、W1C、中斷遮罩、錯誤設定、聚合設定 | 1 | PASS |
+| `run_reader.bat` | `ddr_reader` | burst 長度 8 ~ 64、20 % 隨機空拍 | 5 | PASS |
+| `run_writer.bat` | `ddr_writer` | burst 長度 8 ~ 64、20 % 隨機空拍、最後 word 不足 8 byte | 4 | PASS |
+| `run_core.bat` | `stereo_core` | Tsukuba、Teddy、Cones 整張影像，隨機空拍與輸出停頓 | 5 | 逐像素相同 |
+| `run_aggr.bat` | `stereo_core` + 聚合 | 同上，Cones 另設 DLIM = 47 | 4 | 逐像素相同 |
+| `run_ip.bat` | `stereo_ip` | AXI 記憶體模型，Tsukuba、Teddy、Teddy + 聚合（DLIM = 63），每組連跑 2 次 | 4 | 逐像素相同 |
 
 在 `ddr_writer`、`stereo_regs` 中逐一植入 12 種錯誤，testbench 全部測出，確認測試有效（突變測試，mutation testing）。
 
@@ -374,7 +431,36 @@ PL 實際時脈為 142.857 MHz（PS 的 PLL 整數除頻結果）。運算核心
 
 ### 5.4 功耗、效能、面積（PPA）
 
-比較 D 的影響（不含聚合，單獨佈局繞線，150 MHz），以及聚合的代價（系統內的 `stereo_ip`，142.857 MHz）。括號為 XC7Z020 使用率：
+**效能：延遲（latency）與吞吐量**
+
+| 項目 | 數值 |
+|---|---|
+| 運算管線延遲 | 15 clk（105 ns）；開啟聚合 21 clk，另需等待 4 列 + 4 像素 |
+| 吞吐量 | 每 clk 1 個像素（含讀寫 DDR 平均 1.006 ~ 1.023 clk） |
+| 一張影像延遲（9 × 9 聚合） | 320 × 240：0.55 ms；Teddy 450 × 375：1.20 ms |
+| 系統延遲：取得一對影像 → 距離 | 15.8 ms |
+
+**面積：各模組**（整個系統佈局繞線後，9 × 9 聚合、D = 128）
+
+| 模組 | LUT | FF | BRAM（36 Kb） | DSP |
+|---|---|---|---|---|
+| `stereo_core` | 18,499 | 19,345 | 75.5 | 0 |
+| `stereo_regs` | 231 | 187 | 0 | 0 |
+| `ddr_reader`、`ddr_writer` | 300 | 252 | 0 | 0 |
+| `pingpong_buf` ×3 | 160 | 102 | 3 | 0 |
+| `stereo_ip` 頂層（unpack、pack、計數器） | 8 | 237 | 0 | 3 |
+| HDMI（`vdma`、`vid_out`、`vtc`、`rgb2dvi`） | 1,546 | 2,256 | 4.5 | 0 |
+| AXI Interconnect ×3 | 957 | 1,156 | 0 | 0 |
+
+**記憶體分配**
+
+| 種類 | 用量 | 用途 |
+|---|---|---|
+| FF | 23,572 個 | 管線暫存器、5 × 5 視窗、128 級特徵碼延遲線、累加器 |
+| BRAM | 83 個（2,988 Kb） | 聚合的 8 列代價 71.5 個、line buffer 4 個、PingPong 3 個、HDMI 4.5 個 |
+| DDR | DMA 緩衝區 3 MB + 畫面緩衝區 1.44 MB | 左圖、右圖、視差圖各 1 MB；HDMI 800 × 600 × 24 bit |
+
+**不同設定的比較**　比較 D 的影響（不含聚合，單獨佈局繞線，150 MHz），以及聚合的代價（系統內的 `stereo_ip`，142.857 MHz）。括號為 XC7Z020 使用率：
 
 | 項目 | 運算核心 D = 64 | 運算核心 D = 128 | `stereo_ip` D = 128 + 9 × 9 聚合 | 整個系統（含 HDMI） |
 |---|---|---|---|---|
@@ -397,8 +483,8 @@ D 加倍時 LUT、FF 約加倍，BRAM 與處理速度不變。記憶體存取：
 | `stereo_ip`（含 9 × 9 代價聚合、搜尋上限）：RTL、模擬、上板 | 完成 |
 | Linux 驅動程式與應用程式 | 完成 |
 | 雙攝影機 320 × 240、棋盤格校正、左右一致性檢查、HDMI 顯示 | 完成 |
-| `stereo_ip` 基本架構的設計圖（Breakdown、方塊圖、FSM、Timespec、AOV） | 完成 |
-| 整個系統的設計圖（雙攝影機、HDMI、代價聚合） | 未開始 |
+| 設計圖（Breakdown、方塊圖、FSM、Timespec、AOV）：`stereo_ip` 與整個系統 | 完成 |
+| ARM 軟體 profiling（一般 C、NEON） | 完成 |
 | 距離精度實測（0.5、1、2 m） | 未開始 |
 
 ## 參考資料

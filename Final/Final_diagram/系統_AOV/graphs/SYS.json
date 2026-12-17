@@ -1,0 +1,657 @@
+{
+  "schemaVersion": "aov-graph/1.0",
+  "projectId": "stereo-system",
+  "graph": {
+    "id": "SYS",
+    "label": "整個系統",
+    "role": "baseline",
+    "graphKind": "hierarchical",
+    "parent": null,
+    "boundary": {
+      "inputs": [],
+      "outputs": []
+    },
+    "nodes": [
+      {
+        "id": "cam",
+        "label": "攝影機 ×2",
+        "kind": "source",
+        "F": "兩台 C270，30 fps；依時間戳配對，相差 ≤ 半個畫格",
+        "I": [],
+        "O": [
+          "yl",
+          "yr"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 0,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "yl",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "yr",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "rl",
+        "label": "校正（左）",
+        "kind": "activity",
+        "F": "取亮度、查表、雙線性內插；8.61 ms",
+        "I": [
+          "yl"
+        ],
+        "O": [
+          "gl"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 86,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "yl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "gl",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "rr",
+        "label": "校正（右）",
+        "kind": "activity",
+        "F": "與左圖同時在另一條 thread 執行；8.61 ms",
+        "I": [
+          "yr"
+        ],
+        "O": [
+          "gr"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 86,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "yr",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "gr",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "ml",
+        "label": "匹配（左基準）",
+        "kind": "activity",
+        "F": "複製到 DMA 緩衝區 0.36 ms + stereo_ip RUN 0.63 ms",
+        "I": [
+          "gl",
+          "gr"
+        ],
+        "O": [
+          "dl"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 10,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "gl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "gr",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "dl",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "mr",
+        "label": "匹配（右基準）",
+        "kind": "activity",
+        "F": "讀回視差、左右翻轉、複製 2.04 ms + stereo_ip RUN 0.60 ms；與左基準共用 stereo_ip，因此在其後執行",
+        "I": [
+          "gl",
+          "gr",
+          "dl"
+        ],
+        "O": [
+          "dr"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 26,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "gl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "gr",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "dl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "dr",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "lr",
+        "label": "一致性檢查",
+        "kind": "activity",
+        "F": "讀回視差，|dL − dR| > 1 視為無效；3.44 ms",
+        "I": [
+          "dl",
+          "dr"
+        ],
+        "O": [
+          "dc"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 34,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "dl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "dr",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "dc",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "ds",
+        "label": "距離",
+        "kind": "activity",
+        "F": "中央區域視差峰值，Z = f × B / d；0.11 ms",
+        "I": [
+          "dc"
+        ],
+        "O": [
+          "z"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 1,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "dc",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "z",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "rf",
+        "label": "顯示處理",
+        "kind": "activity",
+        "F": "refine.c：時間濾波、去雜點、補洞、邊緣修正；22.5 ms（顯示 thread）",
+        "I": [
+          "dc",
+          "gl"
+        ],
+        "O": [
+          "ds"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 225,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "dc",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "gl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "ds",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "dr",
+        "label": "畫面合成",
+        "kind": "activity",
+        "F": "hdmi_out.c：四格畫面、距離文字，寫入畫面緩衝區；10.8 ms",
+        "I": [
+          "ds",
+          "z",
+          "gl",
+          "dl"
+        ],
+        "O": [
+          "fb"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": 108,
+          "initiationInterval": 333
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "ds",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "z",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "gl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "dl",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "fb",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "out",
+        "label": "HDMI 螢幕",
+        "kind": "sink",
+        "F": "VDMA → vid_out → rgb2dvi，800 × 600 @ 60 Hz",
+        "I": [
+          "fb"
+        ],
+        "O": [],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "tick",
+          "latency": "notApplicable",
+          "initiationInterval": "notApplicable"
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "fb",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "cam",
+        "target": "rl",
+        "payload": [
+          "yl"
+        ]
+      },
+      {
+        "id": "e2",
+        "source": "cam",
+        "target": "rr",
+        "payload": [
+          "yr"
+        ]
+      },
+      {
+        "id": "e3",
+        "source": "rl",
+        "target": "ml",
+        "payload": [
+          "gl"
+        ]
+      },
+      {
+        "id": "e4",
+        "source": "rr",
+        "target": "ml",
+        "payload": [
+          "gr"
+        ]
+      },
+      {
+        "id": "e5",
+        "source": "rl",
+        "target": "mr",
+        "payload": [
+          "gl"
+        ]
+      },
+      {
+        "id": "e6",
+        "source": "rr",
+        "target": "mr",
+        "payload": [
+          "gr"
+        ]
+      },
+      {
+        "id": "e7",
+        "source": "ml",
+        "target": "mr",
+        "payload": [
+          "dl"
+        ]
+      },
+      {
+        "id": "e8",
+        "source": "ml",
+        "target": "lr",
+        "payload": [
+          "dl"
+        ]
+      },
+      {
+        "id": "e9",
+        "source": "mr",
+        "target": "lr",
+        "payload": [
+          "dr"
+        ]
+      },
+      {
+        "id": "e10",
+        "source": "lr",
+        "target": "ds",
+        "payload": [
+          "dc"
+        ]
+      },
+      {
+        "id": "e11",
+        "source": "lr",
+        "target": "rf",
+        "payload": [
+          "dc"
+        ]
+      },
+      {
+        "id": "e12",
+        "source": "rl",
+        "target": "rf",
+        "payload": [
+          "gl"
+        ]
+      },
+      {
+        "id": "e13",
+        "source": "rl",
+        "target": "dr",
+        "payload": [
+          "gl"
+        ]
+      },
+      {
+        "id": "e14",
+        "source": "ml",
+        "target": "dr",
+        "payload": [
+          "dl"
+        ]
+      },
+      {
+        "id": "e15",
+        "source": "ds",
+        "target": "dr",
+        "payload": [
+          "z"
+        ]
+      },
+      {
+        "id": "e16",
+        "source": "rf",
+        "target": "dr",
+        "payload": [
+          "ds"
+        ]
+      },
+      {
+        "id": "e17",
+        "source": "dr",
+        "target": "out",
+        "payload": [
+          "fb"
+        ]
+      }
+    ]
+  },
+  "positions": {
+    "cam": {
+      "x": 110,
+      "y": 360
+    },
+    "rl": {
+      "x": 360,
+      "y": 100
+    },
+    "rr": {
+      "x": 360,
+      "y": 620
+    },
+    "ml": {
+      "x": 620,
+      "y": 260
+    },
+    "mr": {
+      "x": 900,
+      "y": 620
+    },
+    "lr": {
+      "x": 1160,
+      "y": 440
+    },
+    "ds": {
+      "x": 1420,
+      "y": 580
+    },
+    "rf": {
+      "x": 1420,
+      "y": 80
+    },
+    "dr": {
+      "x": 1680,
+      "y": 300
+    },
+    "out": {
+      "x": 1930,
+      "y": 300
+    }
+  }
+}
