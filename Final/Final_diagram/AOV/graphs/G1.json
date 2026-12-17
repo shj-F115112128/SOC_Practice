@@ -1,0 +1,500 @@
+{
+  "schemaVersion": "aov-graph/1.0",
+  "projectId": "stereo-ip",
+  "graph": {
+    "id": "G1",
+    "label": "stereo_core",
+    "role": "baseline",
+    "graphKind": "hierarchical",
+    "parent": {
+      "graphId": "L0",
+      "nodeId": "core"
+    },
+    "boundary": {
+      "inputs": [
+        {
+          "parentData": "pair",
+          "nodeId": "in1",
+          "data": "pair"
+        }
+      ],
+      "outputs": [
+        {
+          "parentData": "disp",
+          "nodeId": "out1",
+          "data": "disp"
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": "in1",
+        "label": "Input · pair",
+        "kind": "source",
+        "F": "unpack 送來的一對左右像素（s_axis）",
+        "I": [],
+        "O": [
+          "pair"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 0,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "pair",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "lb",
+        "label": "line_buffer5 ×2",
+        "kind": "activity",
+        "F": "4 列 BRAM（每列 MAX_W = 1280）；輸入第 y 列像素，輸出同一行 y−4 … y 共 5 個像素",
+        "I": [
+          "pair"
+        ],
+        "O": [
+          "col"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 1,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "pair",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "col",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "win",
+        "label": "5×5 視窗",
+        "kind": "activity",
+        "F": "左右各 25 個 8-bit 暫存器，每 clk 左移一行、新的一行從右邊進來",
+        "I": [
+          "col"
+        ],
+        "O": [
+          "win"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 1,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "col",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "win",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "census",
+        "label": "census5x5 ×2",
+        "kind": "activity",
+        "F": "鄰居 < 中心記 1，24 個鄰居 → 24-bit 特徵碼（bit 23 = (−2, −2)）",
+        "I": [
+          "win"
+        ],
+        "O": [
+          "cen"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 1,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "win",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "cen",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "delay",
+        "label": "右圖延遲線",
+        "kind": "activity",
+        "F": "crs(d) = CR(x − d)，d = 0 … 127；同時產生 x − d ≥ 2 的有效遮罩",
+        "I": [
+          "cen"
+        ],
+        "O": [
+          "cand"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 1,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "cen",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "cand",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "ham",
+        "label": "hamming24 ×128",
+        "kind": "activity",
+        "F": "cost(d) = popcount(CL XOR crs(d))，兩級管線；遮罩無效時 cost = 31",
+        "I": [
+          "cand"
+        ],
+        "O": [
+          "cost"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 2,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "cand",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "cost",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "wta",
+        "label": "wta",
+        "kind": "activity",
+        "F": "二元比較樹取最小 cost 的 d，同分取較小的 d；每層一級暫存器，log2(128) = 7",
+        "I": [
+          "cost"
+        ],
+        "O": [
+          "dsel"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 7,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "cost",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "dsel",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "fifo",
+        "label": "FIFO + 輸出排序器",
+        "kind": "activity",
+        "F": "內部像素的結果進 64 深 FIFO，下一個 clk 可讀；輸出排序器依 (ox, oy) 送出，邊界送 0；FIFO 剩餘空間控制 s_axis_tready",
+        "I": [
+          "dsel"
+        ],
+        "O": [
+          "disp"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 1,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "dsel",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "disp",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "out1",
+        "label": "Output · disp",
+        "kind": "sink",
+        "F": "m_axis 視差（raster 順序）",
+        "I": [
+          "disp"
+        ],
+        "O": [],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": "notApplicable",
+          "initiationInterval": "notApplicable"
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "disp",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "in1",
+        "target": "lb",
+        "payload": [
+          "pair"
+        ]
+      },
+      {
+        "id": "e2",
+        "source": "lb",
+        "target": "win",
+        "payload": [
+          "col"
+        ]
+      },
+      {
+        "id": "e3",
+        "source": "win",
+        "target": "census",
+        "payload": [
+          "win"
+        ]
+      },
+      {
+        "id": "e4",
+        "source": "census",
+        "target": "delay",
+        "payload": [
+          "cen"
+        ]
+      },
+      {
+        "id": "e5",
+        "source": "delay",
+        "target": "ham",
+        "payload": [
+          "cand"
+        ]
+      },
+      {
+        "id": "e6",
+        "source": "ham",
+        "target": "wta",
+        "payload": [
+          "cost"
+        ]
+      },
+      {
+        "id": "e7",
+        "source": "wta",
+        "target": "fifo",
+        "payload": [
+          "dsel"
+        ]
+      },
+      {
+        "id": "e8",
+        "source": "fifo",
+        "target": "out1",
+        "payload": [
+          "disp"
+        ]
+      }
+    ]
+  },
+  "positions": {
+    "in1": {
+      "x": 110,
+      "y": 200
+    },
+    "lb": {
+      "x": 330,
+      "y": 200
+    },
+    "win": {
+      "x": 550,
+      "y": 200
+    },
+    "census": {
+      "x": 770,
+      "y": 200
+    },
+    "delay": {
+      "x": 990,
+      "y": 200
+    },
+    "ham": {
+      "x": 1210,
+      "y": 200
+    },
+    "wta": {
+      "x": 1430,
+      "y": 200
+    },
+    "fifo": {
+      "x": 1650,
+      "y": 200
+    },
+    "out1": {
+      "x": 1870,
+      "y": 200
+    }
+  }
+}

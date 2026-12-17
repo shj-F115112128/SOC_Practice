@@ -1,0 +1,404 @@
+{
+  "schemaVersion": "aov-graph/1.0",
+  "projectId": "stereo-ip",
+  "graph": {
+    "id": "L0",
+    "label": "stereo_ip",
+    "role": "baseline",
+    "graphKind": "hierarchical",
+    "parent": null,
+    "boundary": {
+      "inputs": [],
+      "outputs": []
+    },
+    "nodes": [
+      {
+        "id": "start",
+        "label": "DDR 左右圖",
+        "kind": "source",
+        "F": "SRC_L、SRC_R 起始的左右圖，每 word 8 個像素；一次 transaction = 左右各一個 burst（32 word）",
+        "I": [],
+        "O": [
+          "word_l",
+          "word_r"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 0,
+          "initiationInterval": 64
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "word_l",
+              "direction": "output",
+              "elementsPerTransaction": 32
+            },
+            {
+              "data": "word_r",
+              "direction": "output",
+              "elementsPerTransaction": 32
+            }
+          ]
+        }
+      },
+      {
+        "id": "reader",
+        "label": "ddr_reader",
+        "kind": "activity",
+        "F": "左右輪流發 AXI4 讀取 burst（32 word），R beat 當 clk 寫進該通道的 PingPong；bank 寫滿 32 word 封存，1 clk 後讀出端可見。R 通道左右共用，一次 transaction 64 個 beat",
+        "I": [
+          "word_l",
+          "word_r"
+        ],
+        "O": [
+          "bank_l",
+          "bank_r"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 1,
+          "initiationInterval": 64
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "word_l",
+              "direction": "input",
+              "elementsPerTransaction": 32
+            },
+            {
+              "data": "word_r",
+              "direction": "input",
+              "elementsPerTransaction": 32
+            },
+            {
+              "data": "bank_l",
+              "direction": "output",
+              "elementsPerTransaction": 32
+            },
+            {
+              "data": "bank_r",
+              "direction": "output",
+              "elementsPerTransaction": 32
+            }
+          ]
+        }
+      },
+      {
+        "id": "unpack",
+        "label": "unpack",
+        "kind": "activity",
+        "F": "左右各取 1 個 FWFT word，依序送出 8 對像素（AXI4-Stream，tuser = 影像第一個像素、tlast = 列尾）；8 對用完才取下一個 word",
+        "I": [
+          "bank_l",
+          "bank_r"
+        ],
+        "O": [
+          "pair"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 0,
+          "initiationInterval": 8
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "bank_l",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "bank_r",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "pair",
+              "direction": "output",
+              "elementsPerTransaction": 8
+            }
+          ]
+        }
+      },
+      {
+        "id": "core",
+        "label": "stereo_core",
+        "kind": "activity",
+        "F": "Census 5×5 + Hamming + WTA（D = 128）。管線 14 clk；視窗中心 (x−2, y−2)，因此像素 (x, y) 的視差在輸入 (x+2, y+2) 被接收後 14 clk 進 FIFO；邊界像素由輸出排序器直接補 0",
+        "I": [
+          "pair"
+        ],
+        "O": [
+          "disp"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 14,
+          "initiationInterval": 1
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "hierarchical",
+          "childGraphId": "G1"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "pair",
+              "direction": "input",
+              "elementsPerTransaction": 1
+            },
+            {
+              "data": "disp",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "pack",
+        "label": "pack",
+        "kind": "activity",
+        "F": "8 個視差（最後一個 word 不足 8 個補 0）組成 1 個 word，湊滿當 clk 寫進輸出 PingPong",
+        "I": [
+          "disp"
+        ],
+        "O": [
+          "dword"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 0,
+          "initiationInterval": 8
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "disp",
+              "direction": "input",
+              "elementsPerTransaction": 8
+            },
+            {
+              "data": "dword",
+              "direction": "output",
+              "elementsPerTransaction": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "writer",
+        "label": "ddr_writer",
+        "kind": "activity",
+        "F": "輸出 PingPong bank 封存（32 word）→ 1 clk 後 src_valid → S_ARB → S_ADDR（awready 立即）→ 第一個 W beat，L = 3；一個 burst 至少 S_ARB 1 + S_ADDR 1 + 32 個 W beat + S_RESP 1 = 35 clk。最後 word 依 WSTRB 只寫有效 byte",
+        "I": [
+          "dword"
+        ],
+        "O": [
+          "ddr_out"
+        ],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": 3,
+          "initiationInterval": 35
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "dword",
+              "direction": "input",
+              "elementsPerTransaction": 32
+            },
+            {
+              "data": "ddr_out",
+              "direction": "output",
+              "elementsPerTransaction": 32
+            }
+          ]
+        }
+      },
+      {
+        "id": "end",
+        "label": "DDR 視差圖",
+        "kind": "sink",
+        "F": "寫到 DST 的視差圖，W × H byte",
+        "I": [
+          "ddr_out"
+        ],
+        "O": [],
+        "operation": {
+          "id": "custom",
+          "version": "1"
+        },
+        "params": {},
+        "timing": {
+          "clockDomain": "aclk",
+          "latency": "notApplicable",
+          "initiationInterval": "notApplicable"
+        },
+        "refinable": false,
+        "expansion": {
+          "type": "unexpanded"
+        },
+        "inputAccess": [],
+        "execution": {
+          "backpressure": "unknown",
+          "rates": [
+            {
+              "data": "ddr_out",
+              "direction": "input",
+              "elementsPerTransaction": 32
+            }
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "start",
+        "target": "reader",
+        "payload": [
+          "word_l",
+          "word_r"
+        ]
+      },
+      {
+        "id": "e2",
+        "source": "reader",
+        "target": "unpack",
+        "payload": [
+          "bank_l",
+          "bank_r"
+        ]
+      },
+      {
+        "id": "e3",
+        "source": "unpack",
+        "target": "core",
+        "payload": [
+          "pair"
+        ]
+      },
+      {
+        "id": "e4",
+        "source": "core",
+        "target": "pack",
+        "payload": [
+          "disp"
+        ]
+      },
+      {
+        "id": "e5",
+        "source": "pack",
+        "target": "writer",
+        "payload": [
+          "dword"
+        ]
+      },
+      {
+        "id": "e6",
+        "source": "writer",
+        "target": "end",
+        "payload": [
+          "ddr_out"
+        ]
+      }
+    ]
+  },
+  "positions": {
+    "start": {
+      "x": 110,
+      "y": 200
+    },
+    "reader": {
+      "x": 400,
+      "y": 200
+    },
+    "unpack": {
+      "x": 690,
+      "y": 200
+    },
+    "core": {
+      "x": 980,
+      "y": 200
+    },
+    "pack": {
+      "x": 1270,
+      "y": 200
+    },
+    "writer": {
+      "x": 1560,
+      "y": 200
+    },
+    "end": {
+      "x": 1850,
+      "y": 200
+    }
+  }
+}

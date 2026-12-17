@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "aov-project/1.0",
+  "draft": false,
+  "rootGraphId": "L0",
+  "document": {
+    "schemaVersion": "aov/2.0",
+    "meta": {
+      "id": "stereo-ip",
+      "title": "stereo_ip 立體視覺深度估測",
+      "defaultLevel": "L0",
+      "description": "Zybo Z7-20 上的 stereo_ip（D = 128、BANK = 32、aclk = 142.857 MHz）。L、II 為 RTL 的 clk 數；上板量測 Teddy 450 × 375：169,831 clk（1.006 clk / 像素）。"
+    },
+    "parameters": {
+      "D": {
+        "type": "integer",
+        "value": 128
+      },
+      "BANK": {
+        "type": "integer",
+        "value": 32
+      },
+      "MAX_W": {
+        "type": "integer",
+        "value": 1280
+      }
+    },
+    "clockDomains": [
+      {
+        "id": "aclk",
+        "frequencyHz": 142857142
+      }
+    ],
+    "workload": {},
+    "dataObjects": [
+      {
+        "id": "word_l",
+        "name": "左圖 DDR word（8 個灰階像素，64 bit）",
+        "type": "unsigned",
+        "width": 64,
+        "shape": []
+      },
+      {
+        "id": "word_r",
+        "name": "右圖 DDR word（8 個灰階像素，64 bit）",
+        "type": "unsigned",
+        "width": 64,
+        "shape": []
+      },
+      {
+        "id": "bank_l",
+        "name": "ppl 讀出 word（FWFT）",
+        "type": "unsigned",
+        "width": 64,
+        "shape": []
+      },
+      {
+        "id": "bank_r",
+        "name": "ppr 讀出 word（FWFT）",
+        "type": "unsigned",
+        "width": 64,
+        "shape": []
+      },
+      {
+        "id": "pair",
+        "name": "一對左右像素（tdata 7:0 = L、15:8 = R）",
+        "type": "unsigned",
+        "width": 16,
+        "shape": []
+      },
+      {
+        "id": "col",
+        "name": "左右各一行 5 個像素（line buffer 輸出）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          2,
+          5
+        ]
+      },
+      {
+        "id": "win",
+        "name": "左右 5×5 視窗",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          2,
+          5,
+          5
+        ]
+      },
+      {
+        "id": "cen",
+        "name": "左右 census 特徵碼 CL、CR",
+        "type": "unsigned",
+        "width": 24,
+        "shape": [
+          2
+        ]
+      },
+      {
+        "id": "cand",
+        "name": "cl_e 與右圖延遲線 crs(0..127)",
+        "type": "unsigned",
+        "width": 24,
+        "shape": [
+          129
+        ]
+      },
+      {
+        "id": "cost",
+        "name": "128 個漢明距離 cost（無效 = 31）",
+        "type": "unsigned",
+        "width": 5,
+        "shape": [
+          128
+        ]
+      },
+      {
+        "id": "dsel",
+        "name": "WTA 選出的視差",
+        "type": "unsigned",
+        "width": 7,
+        "shape": []
+      },
+      {
+        "id": "disp",
+        "name": "輸出視差（邊界補 0）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": []
+      },
+      {
+        "id": "dword",
+        "name": "8 個視差組成的 word",
+        "type": "unsigned",
+        "width": 64,
+        "shape": []
+      },
+      {
+        "id": "ddr_out",
+        "name": "寫回 DDR 的 W beat",
+        "type": "unsigned",
+        "width": 64,
+        "shape": []
+      }
+    ],
+    "refinements": [],
+    "transformations": [],
+    "states": [],
+    "operationCatalog": [],
+    "presentation": {
+      "positions": {},
+      "groups": []
+    },
+    "extensions": {}
+  },
+  "graphs": [
+    {
+      "id": "L0",
+      "file": "graphs/L0.json"
+    },
+    {
+      "id": "G1",
+      "file": "graphs/G1.json"
+    }
+  ]
+}
