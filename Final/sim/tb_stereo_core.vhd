@@ -1,6 +1,7 @@
 -- stereo_core 整張影像測試
 --   IN_FILE：第一行 W H，之後 W*H 行「L R」；EXP_FILE：W*H 行期待視差（Python golden model 產生）
 --   STALL = true 時，輸入端隨機空拍、輸出端隨機不收（out_ready = 0），測試握手與 FIFO
+--   AGGR = true 時開啟 9x9 代價聚合（EXP_FILE 用 stream --aggr 產生）；DLIM = 搜尋上限（stream --dlim N），0 = 不限制
 --   介面為 AXI4-Stream：輸入送 tuser（第一個像素）、tlast（每列最後一個像素）
 --   檢查：每個輸出與期待值相同、輸出 tuser / tlast 位置正確、輸出個數 = W*H、done 在最後一個輸出後出現、sync_err = 0
 library ieee;
@@ -15,7 +16,9 @@ entity tb_stereo_core is
     D        : positive := 16;
     IN_FILE  : string   := "vectors/tsukuba_in.txt";
     EXP_FILE : string   := "vectors/tsukuba_d16_exp.txt";
-    STALL    : boolean  := true
+    STALL    : boolean  := true;
+    AGGR     : boolean  := false;
+    DLIM     : natural  := 0
   );
 end entity;
 
@@ -39,6 +42,7 @@ architecture sim of tb_stereo_core is
   signal out_tuser, out_tlast : std_logic;
   signal in_tdata  : std_logic_vector(15 downto 0);
   signal sync_err  : std_logic;
+  signal aggr_s    : std_logic;
 
   signal n_pix     : natural := 0;
   signal hdr_ok    : boolean := false;
@@ -48,10 +52,11 @@ begin
 
   dut : entity work.stereo_core
     generic map (D => D, MAX_W => 1280)
-    port map (clk, rst, start, width, height, busy, done, sync_err,
+    port map (clk, rst, start, width, height, aggr_s, to_unsigned(DLIM, 7), busy, done, sync_err,
               in_valid, in_ready, in_tdata, in_tuser, in_tlast,
               out_valid, out_ready, out_disp, out_tuser, out_tlast);
   in_tdata <= in_r & in_l;
+  aggr_s   <= '1' when AGGR else '0';
 
   -- 輸入端
   drive : process

@@ -2,13 +2,15 @@
  * stereo_app.c - 使用 /dev/stereo 計算視差圖
  *
  *   stereo_app info
- *   stereo_app run L R OUT [-w W -h H] [-e EXP] [-n RUNS] [-s]
+ *   stereo_app run L R OUT [-w W -h H] [-e EXP] [-n RUNS] [-s] [-A] [-D N]
  *
  *   L、R    左右圖，8-bit 灰階：.pgm（P5，寬高從檔頭讀）或 raw .bin（需 -w -h）
  *   OUT     視差圖，副檔名 .pgm 寫 P5 檔頭，其他寫 raw
  *   -e EXP  golden 視差圖（raw 或 .pgm），逐像素比較
  *   -n RUNS 硬體執行次數（預設 1），每次都印 PPA 計數器
- *   -s      同時在 ARM 上以軟體算一次（與硬體相同演算法），比較結果與時間
+ *   -s      同時在 ARM 上以軟體算一次（與硬體相同演算法），比較結果與時間（不含代價聚合）
+ *   -A      開啟代價聚合（golden 用 stereo_golden.py bin --aggr 產生）
+ *   -D N    搜尋上限，只比較 d <= N（golden 用 --dlim N 產生）
  *
  * 流程：mmap 三塊 DMA 緩衝區 → 左右圖複製進去 → ioctl(RUN)（driver 啟動硬體並睡著等中斷）
  *       → 從視差緩衝區複製出來 → 存檔 / 比較
@@ -24,6 +26,7 @@
 #include <errno.h>
 #include <sys/mman.h>
 #include "stereo.h"
+#include "stereo_agg.h"
 
 #define DEV_PATH "/dev/stereo"
 
@@ -31,7 +34,7 @@ static void usage(void)
 {
 	fprintf(stderr,
 		"usage: stereo_app info\n"
-		"       stereo_app run L R OUT [-w W -h H] [-e EXP] [-n RUNS] [-s]\n");
+		"       stereo_app run L R OUT [-w W -h H] [-e EXP] [-n RUNS] [-s] [-A] [-D N]\n");
 	exit(2);
 }
 
@@ -193,7 +196,8 @@ static int cmd_run(int fd, int argc, char **argv)
 {
 	const char *lp, *rp, *op, *ep = NULL;
 	unsigned w = 0, h = 0, runs = 1, n, k, pad;
-	int sw = 0, fail = 0, i;
+	unsigned dlim = 0, win;
+	int sw = 0, agg = 0, fail = 0, i;
 	uint8_t *l, *r, *exp = NULL, *out, *ref = NULL, *buf;
 	struct stereo_info info;
 
@@ -213,6 +217,10 @@ static int cmd_run(int fd, int argc, char **argv)
 			runs = strtoul(argv[++i], NULL, 0);
 		else if (!strcmp(argv[i], "-s"))
 			sw = 1;
+		else if (!strcmp(argv[i], "-A"))
+			agg = 1;
+		else if (!strcmp(argv[i], "-D") && i + 1 < argc)
+			dlim = strtoul(argv[++i], NULL, 0);
 		else
 			usage();
 	}
@@ -242,7 +250,10 @@ static int cmd_run(int fd, int argc, char **argv)
 	}
 	out = malloc(n);
 	pad = info.buf_size - n < 64 ? info.buf_size - n : 64;   /* 視差圖之後留來檢查越界寫入的 byte */
-	printf("image %ux%u, D %u, aclk %u Hz\n", w, h, info.dmax, info.aclk_hz);
+	if (stereo_set_agg(fd, agg, dlim, w, &win) < 0)
+		return 1;
+	printf("image %ux%u, D %u, aclk %u Hz, aggregation %ux%u, search limit %u (0 = none)\n",
+	       w, h, info.dmax, info.aclk_hz, win, win, dlim);
 
 	memcpy(buf, l, n);
 	memcpy(buf + info.buf_size, r, n);
@@ -284,6 +295,10 @@ static int cmd_run(int fd, int argc, char **argv)
 			fail = 1;
 	}
 
+	if (sw && (agg || dlim)) {
+		printf("ARM software has no aggregation / search limit: -s skipped\n");
+		sw = 0;
+	}
 	if (sw) {
 		double t0, t1;
 		ref = malloc(n);

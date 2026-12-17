@@ -18,7 +18,7 @@ set_property board_part digilentinc.com:zybo-z7-20:part0:1.0 [current_project]
 set_property target_language VHDL [current_project]
 add_files [list \
   [file join $rtl census5x5.vhd] [file join $rtl hamming24.vhd] [file join $rtl wta.vhd] \
-  [file join $rtl line_buffer5.vhd] [file join $rtl stereo_core.vhd] \
+  [file join $rtl line_buffer5.vhd] [file join $rtl cost_aggr9.vhd] [file join $rtl stereo_core.vhd] \
   [file join $rtl pingpong_buf.vhd] [file join $rtl ddr_reader.vhd] [file join $rtl ddr_writer.vhd] \
   [file join $rtl stereo_regs.vhd] [file join $rtl stereo_ip.vhd]]
 update_compile_order -fileset sources_1

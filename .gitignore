@@ -44,3 +44,11 @@ Final/syn/out_d*/
 Final/syn/out_ip_d*/
 Final/syn/*.log
 Final/syn/.Xil/
+
+# 期末專案：Python 快取、校正照片與輸出（由 calib/*.py 產生）
+__pycache__/
+Final/calib/calib_photos*/
+Final/calib/calib_out*/
+Final/driver/stereo_app
+Final/driver/cam_stream
+Final/driver/stereo_cam

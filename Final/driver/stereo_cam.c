@@ -1,0 +1,722 @@
+/*
+ * stereo_cam.c - 雙 UVC 攝影機即時深度估測
+ *
+ * 每一對影像：
+ *   1. 兩顆攝影機各自 DQBUF，依時間戳配對（相差 ≤ 半個 frame 才算同一對，否則丟掉較舊的那張）
+ *   2. YUYV 取 Y 成灰階；有校正查表（-m）時同時做校正（rectification，SRM2 雙線性內插、SRM1 最近鄰）
+ *   3. 左右灰階複製進 /dev/stereo 的 DMA 緩衝區，STEREO_IOC_RUN 由 stereo_ip 計算視差圖
+ *   3a.（-C）左右一致性檢查：左右影像各自水平翻轉後對調再算一次，得到以右圖為基準的視差 D_R；
+ *        左圖像素 x 的視差 d 若 |D_R(x − d) − d| > 1（被遮擋或匹配錯誤）就設為 0（無效）
+ *   4. 取畫面中央區域（ROI）視差直方圖的峰值 d（小數），換算距離 Z = f × B / d
+ * 每秒印一次：配對 fps、掉格與丟棄張數、左右時間差、各步驟時間、ROI 視差與距離。
+ *
+ * 用法：
+ *   stereo_cam [-l /dev/video0] [-r /dev/video1] [-w 320] [-h 240] [-f 30] [-n 對數，0 = 直到 Ctrl-C]
+ *              [-m rect.bin] [-F f（像素）] [-B 基線（m）] [-c ROI寬,ROI高]
+ *              [-o 資料夾 -s 每幾對存一次 PGM] [-N]（不跑硬體，只擷取左右影像，拍校正照片用）
+ *              [-L bcdDevice]（依 USB 韌體版本找左相機，另一台當右相機；Hub 插孔對調也不影響）
+ *              [-H]（HDMI 輸出：左右圖、視差圖與距離，需含 HDMI 的 bitstream，見 hdmi_out.h）
+ *              [-C]（左右一致性檢查，stereo_ip 每對多算一次；ROI 距離只用通過檢查的像素）
+ *              [-A]（stereo_ip 開啟代價聚合，寬度不可超過 AGG_W，見 stereo_agg.h）
+ *              [-T 電腦IP:port]（以 TCP 把左右圖、視差圖與距離傳到電腦，電腦端執行 stereo_view.py 顯示）
+ *
+ * 校正查表檔（little-endian），由 PC 端校正程式 calib/stereo_calib.py 產生：
+ *   char  magic[4] = "SRM2"（雙線性）或 "SRM1"（最近鄰，舊格式）
+ *   u32   width, height
+ *   f32   f（校正後焦距，像素）、B（基線，m）
+ *   u32   mapL[width × height]、mapR[width × height]；0xFFFFFFFF 表示落在原始影像外，填 0
+ *         SRM1：校正後像素 i 取原始影像的第 sy × width + sx 個像素
+ *         SRM2：bit 0~23 為左上角鄰點序號 y0 × width + x0，bit 24~27 / 28~31 為 x、y 小數 × 16；
+ *               I = [(a(16 − fx) + b·fx)(16 − fy) + (c(16 − fx) + d·fx)fy + 128] / 256，
+ *               a、b、c、d 為 (x0, y0)、(x0 + 1, y0)、(x0, y0 + 1)、(x0 + 1, y0 + 1)
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "stereo.h"
+#include "v4l2_cam.h"
+#include "hdmi_out.h"
+#include "net_view.h"
+#include "stereo_agg.h"
+
+#define DEV_STEREO  "/dev/" STEREO_DEV_NAME
+#define MAP_NONE    0xFFFFFFFFu
+#define DMAX        128
+
+static volatile sig_atomic_t stop;
+
+static void on_sigint(int sig)
+{
+	(void)sig;
+	stop = 1;
+}
+
+struct side {
+	const char *dev;
+	struct v4l2_cam cam;
+	struct cam_frame f;
+	int have;                  /* f 是一張尚未還給 driver 的影像 */
+	uint32_t *map;             /* 校正查表，序號已換成 YUYV 緩衝區內的 byte offset；NULL = 不校正 */
+	int bilinear;              /* map 為 SRM2：bit 24~31 是內插權重 */
+	uint8_t *gray;
+	unsigned long skipped;     /* 配對不到而丟掉的張數 */
+};
+
+static int save_pgm(const char *path, const uint8_t *p, unsigned w, unsigned h, unsigned maxval)
+{
+	FILE *f = fopen(path, "wb");
+
+	if (!f) {
+		perror(path);
+		return -1;
+	}
+	fprintf(f, "P5\n%u %u\n%u\n", w, h, maxval);
+	fwrite(p, 1, (size_t)w * h, f);
+	fclose(f);
+	return 0;
+}
+
+/* 讀校正查表；f、B 寫回 *fpx、*base（命令列 -F、-B 優先） */
+static int load_rect(const char *path, unsigned w, unsigned h, struct side *L, struct side *R,
+		     float *fpx, float *base)
+{
+	FILE *fp = fopen(path, "rb");
+	char magic[4];
+	uint32_t hw[2];
+	float fb[2];
+	size_t n = (size_t)w * h;
+	struct side *s[2] = { L, R };
+	int k, ret = -1;
+
+	if (!fp) {
+		perror(path);
+		return -1;
+	}
+	if (fread(magic, 1, 4, fp) != 4 || (memcmp(magic, "SRM1", 4) && memcmp(magic, "SRM2", 4)) ||
+	    fread(hw, 4, 2, fp) != 2 || fread(fb, 4, 2, fp) != 2) {
+		fprintf(stderr, "%s: not a rectification map (SRM1 / SRM2)\n", path);
+		goto out;
+	}
+	L->bilinear = R->bilinear = magic[3] == '2';
+	if (hw[0] != w || hw[1] != h) {
+		fprintf(stderr, "%s: map is %ux%u, camera is %ux%u\n", path, hw[0], hw[1], w, h);
+		goto out;
+	}
+	if (*fpx <= 0)
+		*fpx = fb[0];
+	if (*base <= 0)
+		*base = fb[1];
+
+	for (k = 0; k < 2; k++) {
+		size_t i;
+
+		s[k]->map = malloc(n * sizeof(uint32_t));
+		if (!s[k]->map || fread(s[k]->map, 4, n, fp) != n) {
+			fprintf(stderr, "%s: short file\n", path);
+			goto out;
+		}
+		/* 原始像素序號 → YUYV 緩衝區內 Y 的 byte offset（SRM2 保留 bit 24~31 的權重） */
+		for (i = 0; i < n; i++) {
+			uint32_t m = s[k]->map[i], idx = s[k]->bilinear ? m & 0xFFFFFF : m, off;
+
+			if (m == MAP_NONE)
+				continue;
+			/* SRM2 的四個鄰點都要在影像內：x0 ≤ w − 2、y0 ≤ h − 2 */
+			if (idx >= n || (s[k]->bilinear && (idx % w > w - 2 || idx / w > h - 2))) {
+				fprintf(stderr, "%s: entry %zu out of range\n", path, i);
+				goto out;
+			}
+			off = (idx / w) * s[k]->cam.stride + 2 * (idx % w);
+			if (off > 0xFFFFFF) {
+				fprintf(stderr, "%s: image too large for SRM2\n", path);
+				goto out;
+			}
+			s[k]->map[i] = s[k]->bilinear ? off | (m & 0xFF000000u) : off;
+		}
+	}
+	ret = 0;
+out:
+	fclose(fp);
+	return ret;
+}
+
+/* YUYV → 灰階，有查表時同時校正 */
+static void to_gray(struct side *s, unsigned w, unsigned h)
+{
+	const uint8_t *src = s->f.yuyv;
+	uint8_t *dst = s->gray;
+	size_t i, n = (size_t)w * h, st = s->cam.stride;
+
+	if (!s->map) {
+		yuyv_to_gray(src, s->cam.stride, dst, w, h);
+		return;
+	}
+	if (s->bilinear) {
+		/* YUYV 中相鄰像素的 Y 相差 2 byte，下一列相差 stride */
+		for (i = 0; i < n; i++) {
+			uint32_t m = s->map[i];
+			const uint8_t *p;
+			unsigned fx, fy, top, bot;
+
+			if (m == MAP_NONE) {
+				dst[i] = 0;
+				continue;
+			}
+			p = src + (m & 0xFFFFFF);
+			fx = (m >> 24) & 15;
+			fy = m >> 28;
+			top = p[0] * (16 - fx) + p[2] * fx;
+			bot = p[st] * (16 - fx) + p[st + 2] * fx;
+			dst[i] = (top * (16 - fy) + bot * fy + 128) >> 8;
+		}
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		uint32_t m = s->map[i];
+
+		dst[i] = m == MAP_NONE ? 0 : src[m];
+	}
+}
+
+struct gray_job {
+	struct side *s;
+	unsigned w, h;
+};
+
+static void *gray_thread(void *arg)
+{
+	struct gray_job *j = arg;
+
+	to_gray(j->s, j->w, j->h);
+	return NULL;
+}
+
+static int grab(struct side *s)
+{
+	int r;
+
+	if (s->have)
+		return 0;
+	r = cam_grab(&s->cam, &s->f, 2000);
+	if (r == 0)
+		s->have = 1;
+	else if (r > 0 && !stop)
+		fprintf(stderr, "%s: no frame for 2 s\n", s->dev);
+	return r;
+}
+
+static void release(struct side *s)
+{
+	if (s->have) {
+		cam_release(&s->cam, &s->f);
+		s->have = 0;
+	}
+}
+
+/*
+ * ROI 內的視差估計：直方圖峰值。
+ * 沒有代價聚合時，部分像素匹配錯誤，錯誤值散布在 0 ~ D - 1，會把中位數拉向中間；
+ * 正確值則集中在真實視差附近。取相鄰 3 格加總最大的位置為峰值 p，
+ * 再對 p ± 2 內的像素做加權平均，得到小數視差。d = 0（邊界、無效）不計。
+ * 回傳 p ± 2 內像素佔 ROI 有效像素的比例（inlier），*dest = 0 表示 ROI 內沒有有效像素。
+ */
+static double roi_peak(const uint8_t *D, unsigned w, unsigned h, unsigned rw, unsigned rh,
+		       double *dest)
+{
+	unsigned long hist[DMAX + 2] = { 0 }, cnt = 0, best = 0, sum = 0, wsum = 0;
+	unsigned x0 = (w - rw) / 2, y0 = (h - rh) / 2, x, y, d, p = 0, lo, hi;
+
+	for (y = y0; y < y0 + rh; y++)
+		for (x = x0; x < x0 + rw; x++) {
+			d = D[(size_t)y * w + x];
+			if (d && d < DMAX) {
+				hist[d]++;
+				cnt++;
+			}
+		}
+	*dest = 0;
+	if (!cnt)
+		return 0;
+	for (d = 1; d < DMAX; d++) {
+		unsigned long s3 = hist[d - 1] + hist[d] + hist[d + 1];
+
+		if (s3 > best) {
+			best = s3;
+			p = d;
+		}
+	}
+	lo = p > 3 ? p - 2 : 1;
+	hi = p + 2 < DMAX ? p + 2 : DMAX - 1;
+	for (d = lo; d <= hi; d++) {
+		sum += hist[d];
+		wsum += hist[d] * d;
+	}
+	*dest = (double)wsum / sum;
+	return (double)sum / cnt;
+}
+
+/* 每列左右翻轉 */
+static void flip_rows(const uint8_t *in, uint8_t *out, unsigned w, unsigned h)
+{
+	for (unsigned y = 0; y < h; y++) {
+		const uint8_t *s = in + (size_t)y * w;
+		uint8_t *d = out + (size_t)y * w + w - 1;
+
+		for (unsigned x = 0; x < w; x++)
+			*d-- = s[x];
+	}
+}
+
+/*
+ * 左右一致性檢查。Dl：以左圖為基準的視差；Drf：左右影像翻轉後對調算出的視差，
+ * 第 y 列第 w − 1 − xr 個值就是右圖像素 xr 的視差 D_R(xr)。
+ * Dl(x) = d 時對應右圖 xr = x − d，|D_R(xr) − d| ≤ 1 才保留，否則寫 0。回傳保留比例（只算 d > 0）。
+ */
+static double lr_check(const uint8_t *Dl, const uint8_t *Drf, uint8_t *out, unsigned w, unsigned h)
+{
+	unsigned long tot = 0, keep = 0;
+
+	for (unsigned y = 0; y < h; y++) {
+		const uint8_t *l = Dl + (size_t)y * w, *r = Drf + (size_t)y * w;
+		uint8_t *o = out + (size_t)y * w;
+
+		for (unsigned x = 0; x < w; x++) {
+			int d = l[x], dr;
+
+			o[x] = 0;
+			if (!d || (unsigned)d > x)
+				continue;
+			tot++;
+			dr = r[w - 1 - (x - d)];
+			if (dr - d <= 1 && d - dr <= 1) {
+				o[x] = d;
+				keep++;
+			}
+		}
+	}
+	return tot ? (double)keep / tot : 0;
+}
+
+/* 依 USB 韌體版本（sysfs bcdDevice）找左相機：符合的是左，另一台是右 */
+static int pick_by_bcd(const char *bcd, struct side *L, struct side *R)
+{
+	static char dev[2][16];
+	int nl = 0, nr = 0;
+
+	for (int i = 0; i < 10; i++) {
+		char path[96], val[16] = "";
+		FILE *fp;
+
+		snprintf(path, sizeof(path), "/sys/class/video4linux/video%d/device/../bcdDevice", i);
+		fp = fopen(path, "r");
+		if (!fp)
+			continue;
+		if (fscanf(fp, "%15s", val) != 1)
+			val[0] = 0;
+		fclose(fp);
+		if (!strcasecmp(val, bcd)) {
+			snprintf(dev[0], sizeof(dev[0]), "/dev/video%d", i);
+			nl++;
+		} else {
+			snprintf(dev[1], sizeof(dev[1]), "/dev/video%d", i);
+			nr++;
+		}
+	}
+	if (nl != 1 || nr != 1) {
+		fprintf(stderr, "-L %s: need exactly one camera with that bcdDevice and one other "
+			"(found %d and %d)\n", bcd, nl, nr);
+		return -1;
+	}
+	L->dev = dev[0];
+	R->dev = dev[1];
+	return 0;
+}
+
+static void usage(void)
+{
+	fprintf(stderr,
+		"usage: stereo_cam [-l devL] [-r devR] [-w W] [-h H] [-f fps] [-n pairs]\n"
+		"                  [-m rect.bin] [-F f_px] [-B baseline_m] [-c roiW,roiH]\n"
+		"                  [-o dir -s every] [-N] [-L bcdDevice]\n"
+		"  -N  capture only (no stereo_ip), e.g. checkerboard images for calibration\n"
+		"  -L  left camera = the one whose USB bcdDevice matches (e.g. 0012), right = the other\n"
+		"  -H  show left / right / disparity / distance on HDMI (800x600)\n"
+		"  -C  left-right consistency check (stereo_ip runs twice per pair)\n"
+		"  -T  host:port  stream images, disparity and distance to a PC (stereo_view.py)\n"
+		"  -A  cost aggregation in stereo_ip\n"
+		"  -D  search limit: only disparities <= N are compared (default 0 = no limit)\n"
+		"  -S  disparity shown as full-scale red on HDMI (default 32)\n");
+}
+
+int main(int argc, char **argv)
+{
+	/* fd = -1：cam_open 失敗時 cam_close 不會去關到 fd 0 */
+	struct side L = { .dev = "/dev/video0", .cam.fd = -1 }, R = { .dev = "/dev/video1", .cam.fd = -1 };
+	const char *rect = NULL, *outdir = NULL, *left_bcd = NULL;
+	unsigned w = 320, h = 240, fps = 30, every = 0, rw = 0, rh = 0;
+	unsigned long npairs = 0, n = 0, n_sec = 0, saved = 0;
+	unsigned dlim = 0, win;
+	unsigned scale = 32;              /* HDMI 色階上限（視差） */
+	int use_hw = 1, use_hdmi = 0, use_lr = 0, use_agg = 0, opt, sfd = -1, ret = 1;
+	uint8_t *dl = NULL, *dr = NULL, *dc = NULL, *fl = NULL;	/* -C 用的一般記憶體緩衝區 */
+	double s_lr = 0;
+	struct hdmi hd = { .fd = -1 };
+	struct net_view nv = { .fd = -1 };
+	const char *net_dst = NULL;
+	double cur_fps = 0, cur_hw = 0, cur_lr = 0, s_disp = 0;
+	float fpx = 0, base = 0;
+	struct stereo_info info;
+	uint8_t *dma = NULL;
+	double half, t_sec, t_first = 0, t_last = 0;
+	double s_dt = 0, s_conv = 0, s_hw = 0, s_cyc = 0, s_inl = 0, s_med = 0, dest;
+	unsigned long n_med = 0, drop_sec = 0, skip_sec = 0;
+
+	while ((opt = getopt(argc, argv, "l:r:w:h:f:n:m:F:B:c:o:s:NL:HCT:AS:D:")) != -1) {
+		switch (opt) {
+		case 'l': L.dev = optarg; break;
+		case 'r': R.dev = optarg; break;
+		case 'w': w = strtoul(optarg, NULL, 0); break;
+		case 'h': h = strtoul(optarg, NULL, 0); break;
+		case 'f': fps = strtoul(optarg, NULL, 0); break;
+		case 'n': npairs = strtoul(optarg, NULL, 0); break;
+		case 'm': rect = optarg; break;
+		case 'F': fpx = strtof(optarg, NULL); break;
+		case 'B': base = strtof(optarg, NULL); break;
+		case 'c':
+			if (sscanf(optarg, "%u,%u", &rw, &rh) != 2) {
+				usage();
+				return 1;
+			}
+			break;
+		case 'o': outdir = optarg; break;
+		case 's': every = strtoul(optarg, NULL, 0); break;
+		case 'N': use_hw = 0; break;
+		case 'L': left_bcd = optarg; break;
+		case 'H': use_hdmi = 1; break;
+		case 'C': use_lr = 1; break;
+		case 'T': net_dst = optarg; break;
+		case 'A': use_agg = 1; break;
+		case 'D': dlim = strtoul(optarg, NULL, 0); break;
+		case 'S': scale = strtoul(optarg, NULL, 0); break;
+		default: usage(); return 1;
+		}
+	}
+	if (scale < 1 || scale >= DMAX) {
+		fprintf(stderr, "-S: 1 ~ %d\n", DMAX - 1);
+		return 1;
+	}
+	if (outdir && !every)
+		every = 30;
+	if (left_bcd && pick_by_bcd(left_bcd, &L, &R) < 0)
+		return 1;
+
+	signal(SIGINT, on_sigint);
+	signal(SIGTERM, on_sigint);
+
+	if (cam_open(&L.cam, L.dev, w, h, fps) < 0 || cam_open(&R.cam, R.dev, w, h, fps) < 0)
+		goto out;
+	if (L.cam.width != R.cam.width || L.cam.height != R.cam.height) {
+		fprintf(stderr, "cameras disagree on size: %ux%u vs %ux%u\n",
+			L.cam.width, L.cam.height, R.cam.width, R.cam.height);
+		goto out;
+	}
+	w = L.cam.width;
+	h = L.cam.height;
+	if (!rw || !rh || rw > w - 4 || rh > h - 4) {
+		rw = w / 4;
+		rh = h / 4;
+	}
+	cam_fixed_fps(&L.cam);
+	cam_fixed_fps(&R.cam);
+	half = 0.5e6 * L.cam.fps_num / L.cam.fps_den;
+	printf("L %s, R %s: %ux%u YUYV, %u/%u s per frame, pair window +-%.1f ms\n",
+	       L.dev, R.dev, w, h, L.cam.fps_num, L.cam.fps_den, half / 1e3);
+
+	L.gray = malloc((size_t)w * h);
+	R.gray = malloc((size_t)w * h);
+	if (!L.gray || !R.gray)
+		goto out;
+
+	if (rect) {
+		if (load_rect(rect, w, h, &L, &R, &fpx, &base) < 0)
+			goto out;
+		printf("rectification map %s loaded\n", rect);
+	}
+	if (fpx > 0 && base > 0)
+		printf("f = %.1f px, B = %.4f m: Z = %.4f / d m, Z_min (d = %u) = %.3f m\n",
+		       fpx, base, fpx * base, DMAX - 1, fpx * base / (DMAX - 1));
+	else
+		printf("f, B unknown (-m / -F -B): disparity only\n");
+	printf("ROI %ux%u at image centre\n", rw, rh);
+
+	if (use_hw) {
+		sfd = open(DEV_STEREO, O_RDWR);
+		if (sfd < 0) {
+			perror(DEV_STEREO);
+			goto out;
+		}
+		if (ioctl(sfd, STEREO_IOC_INFO, &info) < 0) {
+			perror("STEREO_IOC_INFO");
+			goto out;
+		}
+		if (w > info.max_w || (size_t)w * h > info.buf_size) {
+			fprintf(stderr, "%ux%u too large for stereo_ip\n", w, h);
+			goto out;
+		}
+		if (stereo_set_agg(sfd, use_agg, dlim, w, &win) < 0)
+			goto out;
+		printf("stereo_ip: D %u, cost aggregation %ux%u, search limit %u (0 = none)\n", info.dmax, win, win, dlim);
+		dma = mmap(NULL, (size_t)info.buf_size * STEREO_NUM_BUF, PROT_READ | PROT_WRITE,
+			   MAP_SHARED, sfd, 0);
+		if (dma == MAP_FAILED) {
+			dma = NULL;
+			perror("mmap " DEV_STEREO);
+			goto out;
+		}
+	}
+	if (use_lr) {
+		size_t npx = (size_t)w * h;
+
+		dl = malloc(npx);
+		dr = malloc(npx);
+		dc = malloc(npx);
+		fl = malloc(2 * npx);
+		if (!use_hw || !dl || !dr || !dc || !fl) {
+			fprintf(stderr, "-C needs stereo_ip (not with -N)\n");
+			goto out;
+		}
+	}
+	if (use_hdmi) {
+		if (!use_hw) {
+			fprintf(stderr, "-H needs stereo_ip (not with -N)\n");
+			goto out;
+		}
+		if (hdmi_open(&hd, scale) < 0)
+			goto out;
+	}
+	if (net_dst) {
+		if (!use_hw) {
+			fprintf(stderr, "-T needs stereo_ip (not with -N)\n");
+			goto out;
+		}
+		if (net_view_open(&nv, net_dst) < 0)
+			goto out;
+	}
+	if (outdir)
+		mkdir(outdir, 0755);
+
+	if (cam_start(&L.cam) < 0 || cam_start(&R.cam) < 0)
+		goto out;
+
+	t_sec = now_us();
+	while (!stop && (!npairs || n < npairs)) {
+		double dt, t0, t1, t2;
+		const uint8_t *D = NULL;
+
+		if (grab(&L) < 0 || grab(&R) < 0)
+			goto out;
+		if (!L.have || !R.have)
+			continue;
+
+		/* 配對：時間差超過半個 frame，丟掉較舊的那張再取下一張 */
+		dt = L.f.t_us - R.f.t_us;
+		if (dt > half) {
+			release(&R);
+			R.skipped++;
+			continue;
+		}
+		if (dt < -half) {
+			release(&L);
+			L.skipped++;
+			continue;
+		}
+
+		t0 = now_us();
+		{
+			/* Zynq 有兩顆 Cortex-A9：右圖交給另一條 thread，同時做左圖 */
+			struct gray_job jr = { &R, w, h };
+			pthread_t th;
+			int threaded = pthread_create(&th, NULL, gray_thread, &jr) == 0;
+
+			to_gray(&L, w, h);
+			if (threaded)
+				pthread_join(th, NULL);
+			else
+				to_gray(&R, w, h);
+		}
+		if (!n)
+			t_first = L.f.t_us;
+		t_last = L.f.t_us;
+		release(&L);
+		release(&R);
+		t1 = now_us();
+		s_conv += t1 - t0;
+		s_dt += dt < 0 ? -dt : dt;
+
+		if (use_hw) {
+			struct stereo_run run;
+			size_t npx = (size_t)w * h;
+
+			/* DMA 緩衝區不經 cache，整塊 memcpy 比逐 byte 寫快 */
+			memcpy(dma, L.gray, npx);
+			memcpy(dma + info.buf_size, R.gray, npx);
+			memset(&run, 0, sizeof(run));
+			run.width = w;
+			run.height = h;
+			if (ioctl(sfd, STEREO_IOC_RUN, &run) < 0 || run.int_status != STEREO_INT_DONE) {
+				fprintf(stderr, "STEREO_IOC_RUN failed: int 0x%x status 0x%x\n",
+					run.int_status, run.status);
+				goto out;
+			}
+			D = dma + 2 * (size_t)info.buf_size;
+			if (use_lr) {
+				/* 第二次：翻轉後的右圖當左、翻轉後的左圖當右 */
+				memcpy(dl, D, npx);
+				flip_rows(R.gray, fl, w, h);
+				flip_rows(L.gray, fl + npx, w, h);
+				memcpy(dma, fl, npx);
+				memcpy(dma + info.buf_size, fl + npx, npx);
+				memset(&run, 0, sizeof(run));
+				run.width = w;
+				run.height = h;
+				if (ioctl(sfd, STEREO_IOC_RUN, &run) < 0 || run.int_status != STEREO_INT_DONE) {
+					fprintf(stderr, "STEREO_IOC_RUN (right) failed\n");
+					goto out;
+				}
+				memcpy(dr, D, npx);
+				s_lr += lr_check(dl, dr, dc, w, h);
+				D = dl;          /* DMA 緩衝區已是右基準視差，之後一律用左基準 */
+			}
+			t2 = now_us();
+			s_hw += t2 - t1;
+			s_cyc += run.cycles;
+			{
+				double inl = roi_peak(use_lr ? dc : D, w, h, rw, rh, &dest);
+
+				s_inl += inl;
+				if (dest > 0) {
+					s_med += dest;
+					n_med++;
+				}
+				if (net_dst) {
+					struct net_frame nf = {
+						.left = L.gray, .right = R.gray, .disp = D,
+						.checked = use_lr ? dc : NULL, .w = w, .h = h,
+						.z_m = (dest > 0 && fpx > 0 && base > 0) ? fpx * base / dest : 0,
+						.d_px = dest, .inlier = inl, .lr_keep = cur_lr,
+						.fps = cur_fps, .hw_ms = cur_hw,
+					};
+
+					net_view_post(&nv, &nf);
+				}
+				if (use_hdmi) {
+					struct hdmi_view v = {
+						.left = L.gray, .right = R.gray, .disp = D,
+						.checked = use_lr ? dc : NULL, .w = w, .h = h,
+						.roi_w = rw, .roi_h = rh, .d_px = dest, .inlier = inl,
+						.z_m = (dest > 0 && fpx > 0 && base > 0) ? fpx * base / dest : 0,
+						.fps = cur_fps, .hw_ms = cur_hw, .lr_keep = cur_lr,
+					};
+					double t3 = now_us();
+
+					hdmi_draw(&hd, &v);
+					s_disp += now_us() - t3;
+				}
+			}
+		}
+
+		if (outdir && n % every == 0) {
+			char path[256];
+
+			snprintf(path, sizeof(path), "%s/L_%05lu.pgm", outdir, saved);
+			save_pgm(path, L.gray, w, h, 255);
+			snprintf(path, sizeof(path), "%s/R_%05lu.pgm", outdir, saved);
+			save_pgm(path, R.gray, w, h, 255);
+			if (D) {
+				/* maxval 127：看圖軟體會自動拉到全亮度範圍，存的仍是原始視差值 */
+				snprintf(path, sizeof(path), "%s/D_%05lu.pgm", outdir, saved);
+				save_pgm(path, D, w, h, DMAX - 1);
+			}
+			saved++;
+		}
+		n++;
+		n_sec++;
+
+		t1 = now_us();
+		if (t1 - t_sec >= 1e6) {
+			double sec = (t1 - t_sec) / 1e6;
+			unsigned long drop = L.cam.dropped + R.cam.dropped;
+			unsigned long skip = L.skipped + R.skipped;
+
+			printf("%6.2f pairs/s  drop %lu  skip %lu  |dt| %5.2f ms  gray %.2f ms",
+			       n_sec / sec, drop - drop_sec, skip - skip_sec, s_dt / n_sec / 1e3,
+			       s_conv / n_sec / 1e3);
+			if (use_hw) {
+				printf("  hw %.2f ms (%.0f clk)  ROI inlier %3.0f%%", s_hw / n_sec / 1e3,
+				       s_cyc / n_sec, n_med ? 100 * s_inl / n_med : 0.0);
+				cur_fps = n_sec / sec;
+				cur_hw = s_hw / n_sec / 1e3;
+				if (use_lr) {
+					cur_lr = s_lr / n_sec;
+					printf("  LR keep %3.0f%%", 100 * cur_lr);
+				}
+				if (use_hdmi)
+					printf("  hdmi %.1f ms", s_disp / n_sec / 1e3);
+				if (n_med) {
+					double d = s_med / n_med;
+
+					printf("  d %6.2f", d);
+					if (fpx > 0 && base > 0)
+						printf("  Z %.3f m", fpx * base / d);
+				} else {
+					printf("  d  --");
+				}
+			}
+			if (outdir)
+				printf("  saved %lu", saved);
+			printf("\n");
+			fflush(stdout);
+			t_sec = t1;
+			n_sec = n_med = 0;
+			s_dt = s_conv = s_hw = s_cyc = s_inl = s_med = s_disp = s_lr = 0;
+			drop_sec = drop;
+			skip_sec = skip;
+		}
+	}
+
+	printf("total %lu pairs, %.2f pairs/s by camera timestamps, dropped L %lu R %lu, skipped L %lu R %lu\n",
+	       n, n > 1 ? (n - 1) / ((t_last - t_first) / 1e6) : 0.0,
+	       L.cam.dropped, R.cam.dropped, L.skipped, R.skipped);
+	ret = 0;
+out:
+	release(&L);
+	release(&R);
+	if (use_hdmi)
+		hdmi_close(&hd);
+	net_view_close(&nv);
+	cam_close(&L.cam);
+	cam_close(&R.cam);
+	if (dma)
+		munmap(dma, (size_t)info.buf_size * STEREO_NUM_BUF);
+	if (sfd >= 0)
+		close(sfd);
+	free(L.gray);
+	free(R.gray);
+	free(L.map);
+	free(R.map);
+	free(dl);
+	free(dr);
+	free(dc);
+	free(fl);
+	return ret;
+}

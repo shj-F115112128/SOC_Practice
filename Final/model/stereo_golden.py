@@ -7,19 +7,21 @@
           只在 2 <= x <= W-3、2 <= y <= H-3 計算，其餘 census = 0（無效）
   Cost    C(d) = popcount(CL(y, x) XOR CR(y, x-d))，d = 0 .. D-1
           x-d < 2（右圖 census 無效）時 C(d) = 31，大於任何有效值（最大 24）
-  Aggr    （選配，--aggr）每個 d 的 cost 在 5x5 範圍加總，邊界外視為 0
+  Aggr    （選配，--aggr）每個 d 的 cost 在 9x9 範圍加總；census 無效的像素（四周 2 像素）與影像外的 cost 視為 0，
+          因此同一個像素的每個 d 加總的項數相同；x-d < 2 的 31 照樣加入。總和最大 81 x 31 = 2511（12 bit）
+  Limit   （選配，--dlim N）只比較 d <= N：d > N 的 cost 一律設為 31（在聚合之前）
   WTA     取 C(d) 最小的 d；同分取較小的 d
   輸出    8-bit 視差；census 無效的像素輸出 0
 
 用法：
   python stereo_golden.py convert <資料夾>        把 Middlebury 原檔轉成 data/ 的灰階 PGM
-  python stereo_golden.py run <場景> [--aggr]     計算視差並和 ground truth 比較
+  python stereo_golden.py run <場景> [--aggr] [--dlim N]   計算視差並和 ground truth 比較（以下各指令也可加這兩個選項）
   python stereo_golden.py vectors <輸出資料夾>    產生 VHDL 單元測試向量
-  python stereo_golden.py stream <場景> <輸出資料夾> [D] [WxH]   產生整張影像的串流測試向量
+  python stereo_golden.py stream <場景> <輸出資料夾> [D] [WxH] [--aggr]   產生整張影像的串流測試向量
   python stereo_golden.py memimg <場景> <輸出資料夾> <SRC_L> <SRC_R> [WxH]
                                                   產生 AXI 記憶體模型的初始內容（左右圖放在 DDR 位址 SRC_L、SRC_R）
-  python stereo_golden.py bin <場景> <輸出資料夾> [D]       產生上板測試用的左右圖與 golden 視差（原始 byte）
-  python stereo_golden.py cmpbin <場景> <板子輸出 .bin> [D]  板子讀回的視差和 golden 逐像素比較
+  python stereo_golden.py bin <場景> <輸出資料夾> [D] [--aggr]       產生上板測試用的左右圖與 golden 視差（原始 byte）
+  python stereo_golden.py cmpbin <場景> <板子輸出 .bin> [D] [--aggr]  板子讀回的視差和 golden 逐像素比較
 """
 import sys
 from pathlib import Path
@@ -29,6 +31,11 @@ from PIL import Image
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 INVALID_COST = 31
+DLIM = 0                                       # 搜尋上限（--dlim），0 = 不限制
+
+
+def file_tag(aggr):
+    return ("_aggr" if aggr else "") + (f"_lim{DLIM}" if DLIM else "")
 
 # 場景：左圖、右圖、ground truth、ground truth 縮放倍數、視差範圍 D
 SCENES = {
@@ -88,14 +95,15 @@ def cost_volume(cl, cr, dmax):
     return cost
 
 
-def aggregate(cost):
-    """每個 d 做 5x5 box sum，邊界外為 0"""
+def aggregate(cost, n=9):
+    """每個 d 做 n x n box sum；census 無效的像素（四周 2 像素）與影像外視為 0"""
     d, h, w = cost.shape
-    pad = np.zeros((d, h + 4, w + 4), dtype=np.uint32)
-    pad[:, 2:h + 2, 2:w + 2] = cost
+    r = n // 2
+    pad = np.zeros((d, h + 2 * r, w + 2 * r), dtype=np.uint32)
+    pad[:, r + 2:r + h - 2, r + 2:r + w - 2] = cost[:, 2:h - 2, 2:w - 2]
     out = np.zeros_like(cost)
-    for dy in range(5):
-        for dx in range(5):
+    for dy in range(n):
+        for dx in range(n):
             out += pad[:, dy:dy + h, dx:dx + w]
     return out
 
@@ -105,9 +113,12 @@ def wta(cost):
     return np.argmin(cost, axis=0).astype(np.uint8)
 
 
-def disparity(left, right, dmax, aggr=False):
+def disparity(left, right, dmax, aggr=False, dlim=None):
     cl, cr = census(left), census(right)
     cost = cost_volume(cl, cr, dmax)
+    dlim = DLIM if dlim is None else dlim
+    if dlim:
+        cost[dlim + 1:] = INVALID_COST
     if aggr:
         cost = aggregate(cost)
     disp = wta(cost)
@@ -143,7 +154,7 @@ def cmd_run(name, aggr):
     left, right = read_pgm(DATA / f"{name}_L.pgm"), read_pgm(DATA / f"{name}_R.pgm")
     gt = read_pgm(DATA / f"{name}_gt.pgm")
     disp = disparity(left, right, dmax, aggr)
-    tag = "_aggr" if aggr else ""
+    tag = file_tag(aggr)
     write_pgm(DATA / f"{name}_disp{tag}.pgm", disp)
     vis = (disp.astype(np.uint32) * 255 // (dmax - 1)).astype(np.uint8)
     write_pgm(DATA / f"{name}_disp{tag}_vis.pgm", vis)
@@ -204,7 +215,7 @@ def cmd_vectors(outdir, n=2000, seed=1):
     print(f"vectors → {out}")
 
 
-def cmd_stream(name, outdir, dmax=None, crop=None):
+def cmd_stream(name, outdir, dmax=None, crop=None, aggr=False):
     """整張影像的串流向量：<場景>_in.txt（第一行 W H，之後每行 L R）、<場景>_d<D>_exp.txt（W*H 個視差）
     crop = (W, H) 時取左上角子影像，給快速測試用"""
     out = Path(outdir)
@@ -215,14 +226,15 @@ def cmd_stream(name, outdir, dmax=None, crop=None):
         name = f"{name}_{crop[0]}x{crop[1]}"
     dmax = dmax or SCENES[name.split("_")[0]][4]
     h, w = left.shape
-    disp = disparity(left, right, dmax)
+    disp = disparity(left, right, dmax, aggr)
     with open(out / f"{name}_in.txt", "w", newline="\n") as f:
         f.write(f"{w} {h}\n")
         for l, r in zip(left.reshape(-1), right.reshape(-1)):
             f.write(f"{l} {r}\n")
-    with open(out / f"{name}_d{dmax}_exp.txt", "w", newline="\n") as f:
+    tag = file_tag(aggr)
+    with open(out / f"{name}_d{dmax}{tag}_exp.txt", "w", newline="\n") as f:
         f.write("\n".join(str(int(v)) for v in disp.reshape(-1)) + "\n")
-    print(f"{name}: {w}x{h}, D={dmax} → {out}")
+    print(f"{name}: {w}x{h}, D={dmax}, aggr={aggr} → {out}")
 
 
 def cmd_memimg(name, outdir, src_l, src_r, crop=None):
@@ -244,7 +256,7 @@ def cmd_memimg(name, outdir, src_l, src_r, crop=None):
     print(f"{name}: {w}x{h} → {out / (name + '_mem.txt')}（SRC_L 0x{src_l:X}、SRC_R 0x{src_r:X}）")
 
 
-def cmd_bin(name, outdir, dmax):
+def cmd_bin(name, outdir, dmax, aggr=False):
     """上板測試用原始二進位檔：<場景>_L.bin、<場景>_R.bin（W*H byte，raster 順序）、
     <場景>_d<D>_exp.bin（golden 視差）"""
     out = Path(outdir)
@@ -253,45 +265,52 @@ def cmd_bin(name, outdir, dmax):
     h, w = left.shape
     (out / f"{name}_L.bin").write_bytes(left.astype(np.uint8).tobytes())
     (out / f"{name}_R.bin").write_bytes(right.astype(np.uint8).tobytes())
-    (out / f"{name}_d{dmax}_exp.bin").write_bytes(disparity(left, right, dmax).astype(np.uint8).tobytes())
-    print(f"{name}: {w}x{h}, D={dmax} → {out}")
+    tag = file_tag(aggr)
+    (out / f"{name}_d{dmax}{tag}_exp.bin").write_bytes(disparity(left, right, dmax, aggr).astype(np.uint8).tobytes())
+    print(f"{name}: {w}x{h}, D={dmax}, aggr={aggr} → {out}")
 
 
-def cmd_cmpbin(name, path, dmax):
+def cmd_cmpbin(name, path, dmax, aggr=False):
     """把板子讀回的視差 .bin 和 golden 逐像素比較；全部相同回傳 0"""
     left, right = read_pgm(DATA / f"{name}_L.pgm"), read_pgm(DATA / f"{name}_R.pgm")
     h, w = left.shape
-    exp = disparity(left, right, dmax).astype(np.uint8).reshape(-1)
+    exp = disparity(left, right, dmax, aggr).astype(np.uint8).reshape(-1)
     got = np.frombuffer(Path(path).read_bytes(), dtype=np.uint8)[:w * h]
     if got.size != exp.size:
         print(f"{name}: 檔案只有 {got.size} byte，應為 {exp.size}")
         return 1
     bad = np.flatnonzero(got != exp)
-    print(f"{name}: {w}x{h}, D={dmax}，不同像素 {bad.size} / {exp.size}")
+    print(f"{name}: {w}x{h}, D={dmax}, aggr={aggr}，不同像素 {bad.size} / {exp.size}")
     for i in bad[:10]:
         print(f"  (x={i % w}, y={i // w}) got {got[i]} exp {exp[i]}")
     return 0 if bad.size == 0 else 1
 
 
 if __name__ == "__main__":
+    AGGR = "--aggr" in sys.argv
+    sys.argv = [a for a in sys.argv if a != "--aggr"]
+    if "--dlim" in sys.argv:
+        k = sys.argv.index("--dlim")
+        DLIM = int(sys.argv[k + 1])
+        del sys.argv[k:k + 2]
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     if sys.argv[1] == "convert":
         cmd_convert(sys.argv[2])
     elif sys.argv[1] == "run":
-        cmd_run(sys.argv[2], "--aggr" in sys.argv)
+        cmd_run(sys.argv[2], AGGR)
     elif sys.argv[1] == "vectors":
         cmd_vectors(sys.argv[2])
     elif sys.argv[1] == "stream":      # stream <場景> <輸出資料夾> [D] [WxH]
         dm = int(sys.argv[4]) if len(sys.argv) > 4 else None
         cr = tuple(int(v) for v in sys.argv[5].split("x")) if len(sys.argv) > 5 else None
-        cmd_stream(sys.argv[2], sys.argv[3], dm, cr)
+        cmd_stream(sys.argv[2], sys.argv[3], dm, cr, AGGR)
     elif sys.argv[1] == "memimg":      # memimg <場景> <輸出資料夾> <SRC_L> <SRC_R> [WxH]
         cr = tuple(int(v) for v in sys.argv[6].split("x")) if len(sys.argv) > 6 else None
         cmd_memimg(sys.argv[2], sys.argv[3], int(sys.argv[4], 0), int(sys.argv[5], 0), cr)
     elif sys.argv[1] == "bin":         # bin <場景> <輸出資料夾> [D]
-        cmd_bin(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 128)
+        cmd_bin(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 128, AGGR)
     elif sys.argv[1] == "cmpbin":      # cmpbin <場景> <板子輸出 .bin> [D]
-        sys.exit(cmd_cmpbin(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 128))
+        sys.exit(cmd_cmpbin(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 128, AGGR))
     else:
         sys.exit(__doc__)

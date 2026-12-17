@@ -37,6 +37,8 @@ architecture sim of tb_stereo_regs is
 
   signal n_start   : natural := 0;
   signal start_bad : boolean := false;     -- start 連續 2 clk 或忙碌中出現
+  signal aggr_s : std_logic;
+  signal dlim_s : unsigned(6 downto 0);
 begin
   clk <= not clk after T / 2;
 
@@ -45,7 +47,7 @@ begin
     port map (clk, rst,
               awaddr, awvalid, awready, wdata, wstrb, wvalid, wready, bresp, bvalid, bready,
               araddr, arvalid, arready, rdata, rresp, rvalid, rready,
-              start, src_l, src_r, dst, width, height,
+              start, src_l, src_r, dst, width, height, aggr_s, dlim_s,
               busy, done, sync_err, axi_err, p_cyc, p_rdb, p_wrb, p_inw, p_blk, irq);
 
   -- IP 端模型：只負責 busy / done
@@ -198,8 +200,18 @@ begin
     wr(16#20#, x"00000177");             rd(16#20#, v); check("HEIGHT", v, x"00000177");           -- 375
     check("width port", std_logic_vector(width), std_logic_vector(to_unsigned(450, 11)));
 
-    -- 未定義位址、唯讀暫存器
-    wr(16#3C#, x"FFFFFFFF");             rd(16#3C#, v); check("unmapped", v, x"00000000");
+    -- AGG：bit 30:24 DLIM、bit 16 AGGR 可寫；視窗邊長 9、AGG_W = 512 唯讀；AGGR = 1 時寬度超過 AGG_W 不啟動
+    rd(16#3C#, v);                       check("AGG reset value", v, x"00900200");
+    wr(16#3C#, x"FFFFFFFF");             rd(16#3C#, v); check("AGG write all", v, x"7F910200");
+    check("aggr port", aggr_s & std_logic_vector(dlim_s), "11111111");
+    wr(16#1C#, x"00000201");  wr(16#00#, x"00000001");                       -- WIDTH = 513
+    rd(16#04#, v);                       check("AGG width limit (CFG_ERR)", v, x"00000010");
+    wr(16#08#, x"00000002");                                                 -- 清除 ERR 中斷
+    wr(16#1C#, x"000001C2");
+    wr(16#3C#, x"2F000000", s => "1000"); rd(16#3C#, v); check("AGG WSTRB DLIM only", v, x"2F910200");
+    wr(16#3C#, x"00000000");             rd(16#3C#, v); check("AGG off", v, x"00900200");
+
+    -- 唯讀暫存器
     wr(16#24#, x"FFFFFFFF");             rd(16#24#, v); check("PARAM after write", v, x"05000080");
     rd(16#00#, v);                       check("CTRL reads 0", v, x"00000000");
 

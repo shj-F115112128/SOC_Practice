@@ -2,7 +2,7 @@
 --
 --   資料流：
 --     ddr_reader（左右輪流讀 DDR）→ PingPong L、PingPong R → unpack（1 word → 8 對左右像素，AXI4-Stream）
---     → stereo_core → pack（8 個視差 → 1 word）→ PingPong 輸出 → ddr_writer（寫回 DDR）
+--     → stereo_core（AGG.AGGR = 1 時含 9x9 代價聚合）→ pack（8 個視差 → 1 word）→ PingPong 輸出 → ddr_writer（寫回 DDR）
 --   DDR 中的影像以 raster 順序連續存放，1 word = 64 bit = 8 個像素，第一個像素在最低 byte；
 --     最後一個 word 不足 8 個像素時，讀進來的多餘 byte 丟棄，寫出去的只寫有效 byte（WSTRB）
 --   控制：CPU 經 stereo_regs 寫位址、寬高後寫 START；start 同一個 clk 清除三顆 PingPong，並啟動讀取端、寫入端、運算核心
@@ -21,6 +21,7 @@ entity stereo_ip is
   generic (
     D     : positive := 128;    -- 視差數
     MAX_W : positive := 1280;   -- 最大寬度
+    AGG_W : positive := 512;    -- 代價聚合的最大寬度（2 的次方）
     BANK  : positive := 32      -- PingPong bank = AXI burst 長度（word）
   );
   port (
@@ -99,6 +100,8 @@ architecture rtl of stereo_ip is
   signal start           : std_logic;
   signal src_l, src_r, dst : unsigned(31 downto 0);
   signal width, height   : unsigned(10 downto 0);
+  signal aggr            : std_logic;
+  signal dlim            : unsigned(6 downto 0);
   signal busy_r, busy    : std_logic := '0';
   signal done            : std_logic;
   signal sync_err        : std_logic;
@@ -160,7 +163,7 @@ begin
 
   ---------------------------------------------------------------- 控制 / 狀態暫存器
   regs : entity work.stereo_regs
-    generic map (D => D, MAX_W => MAX_W)
+    generic map (D => D, MAX_W => MAX_W, AGG_W => AGG_W)
     port map (
       clk => aclk, rst => rst,
       s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid, s_axi_awready => s_axi_awready,
@@ -170,7 +173,7 @@ begin
       s_axi_arready => s_axi_arready, s_axi_rdata => s_axi_rdata, s_axi_rresp => s_axi_rresp,
       s_axi_rvalid => s_axi_rvalid, s_axi_rready => s_axi_rready,
       start => start, src_l => src_l, src_r => src_r, dst => dst, width => width, height => height,
-      busy => busy, done => done, sync_err => sync_err, axi_err => axi_err,
+      aggr => aggr, dlim => dlim, busy => busy, done => done, sync_err => sync_err, axi_err => axi_err,
       ppa_cycles => c_cycles, ppa_rd_bursts => rd_bursts, ppa_wr_bursts => wr_bursts,
       ppa_in_wait => c_in_wait, ppa_out_blk => c_out_blk,
       irq => irq);
@@ -255,9 +258,9 @@ begin
 
   ---------------------------------------------------------------- 運算核心
   core : entity work.stereo_core
-    generic map (D => D, MAX_W => MAX_W)
+    generic map (D => D, MAX_W => MAX_W, AGG_W => AGG_W)
     port map (
-      clk => aclk, rst => rst, start => start, width => width, height => height,
+      clk => aclk, rst => rst, start => start, width => width, height => height, aggr => aggr, dlim => dlim,
       busy => open, done => open, sync_err => sync_err,
       s_axis_tvalid => s_tvalid, s_axis_tready => s_tready, s_axis_tdata => s_tdata,
       s_axis_tuser => s_tuser, s_axis_tlast => s_tlast,

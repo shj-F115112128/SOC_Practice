@@ -46,6 +46,13 @@ typedef uint32_t __u32;
 #define STEREO_WR_BURSTS    0x30
 #define STEREO_IN_WAIT      0x34
 #define STEREO_OUT_BLOCKED  0x38
+#define STEREO_AGG          0x3C        /* [30:24] DLIM 搜尋上限（R/W，0 = 不限制）、[16] AGGR（R/W），兩者 START 時鎖定
+                                         * [23:20] 聚合視窗邊長（唯讀）、[15:0] 代價聚合的最大寬度（唯讀，0 = 不支援）
+                                         * driver 不改這個暫存器（ioctl 介面不變）：application 經 /dev/mem 設定，
+                                         * 開啟後寬度超過 AGG_W 時 RUN 回傳 ERR（CFG_ERR） */
+#define STEREO_AGG_ON       0x10000
+#define STEREO_AGG_DLIM(n)  ((__u32)(n) << 24)
+#define STEREO_AGG_WIN(v)   (((v) >> 20) & 0xF)
 
 #define STEREO_ST_BUSY      0x01
 #define STEREO_ST_DONE      0x02

@@ -15,7 +15,7 @@ python -I ..\model\stereo_golden.py stream teddy vectors 64 || goto :err
 python -I ..\model\stereo_golden.py stream teddy vectors 128 || goto :err
 python -I ..\model\stereo_golden.py stream cones vectors 128 || goto :err
 
-call xvhdl --2008 ..\rtl\census5x5.vhd ..\rtl\hamming24.vhd ..\rtl\wta.vhd ..\rtl\line_buffer5.vhd ..\rtl\stereo_core.vhd tb_stereo_core.vhd || goto :err
+call xvhdl --2008 ..\rtl\census5x5.vhd ..\rtl\hamming24.vhd ..\rtl\wta.vhd ..\rtl\line_buffer5.vhd ..\rtl\cost_aggr9.vhd ..\rtl\stereo_core.vhd tb_stereo_core.vhd || goto :err
 
 call xelab tb_stereo_core -generic_top "D=16" -generic_top "IN_FILE=vectors/tsukuba_40x24_in.txt" -generic_top "EXP_FILE=vectors/tsukuba_40x24_d16_exp.txt" -s core_small || goto :err
 call xelab tb_stereo_core -generic_top "D=16" -generic_top "IN_FILE=vectors/tsukuba_in.txt" -generic_top "EXP_FILE=vectors/tsukuba_d16_exp.txt" -s core_tsukuba || goto :err

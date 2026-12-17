@@ -16,8 +16,11 @@
 --     0x30 WR_BURSTS    R    PPA：AXI4 寫入 burst 數
 --     0x34 IN_WAIT      R    PPA：輸入階段運算核心沒有收到像素的 clk 數
 --     0x38 OUT_BLOCKED  R    PPA：運算核心輸出有資料但下游不收的 clk 數
+--     0x3C AGG          R/W  bit 16 AGGR：1 = 9x9 代價聚合；bit 30:24 DLIM：搜尋上限，只比較 d <= DLIM，0 = 不限制
+--                            （兩者在 START 時鎖定，忙碌中改寫不影響進行中的影像）
+--                            bit 23:20 = 聚合視窗邊長 9（唯讀）、bit 15:0 = AGG_W（代價聚合的最大寬度，唯讀）
 --     其他位址讀回 0，寫入無作用；回應一律 OKAY
---   寬高檢查：5 <= WIDTH <= MAX_W 且 HEIGHT >= 5 才啟動，否則 CFG_ERR = 1 並觸發 ERR 中斷
+--   寬高檢查：5 <= WIDTH <= MAX_W（AGG.AGGR = 1 時 <= AGG_W）且 HEIGHT >= 5 才啟動，否則 CFG_ERR = 1 並觸發 ERR 中斷
 --   ERR 中斷事件：CFG_ERR、sync_err 或 axi_err 由 0 變 1
 --   irq = (INT_STATUS and INT_ENABLE) /= 0，level-high
 --   AW 與 W 可以不同 clk 到達；B 回應送出前不執行下一筆寫入
@@ -28,7 +31,8 @@ use ieee.numeric_std.all;
 entity stereo_regs is
   generic (
     D     : positive := 128;
-    MAX_W : positive := 1280
+    MAX_W : positive := 1280;
+    AGG_W : positive := 512
   );
   port (
     clk           : in  std_logic;
@@ -58,6 +62,8 @@ entity stereo_regs is
     dst           : out unsigned(31 downto 0);
     width         : out unsigned(10 downto 0);
     height        : out unsigned(10 downto 0);
+    aggr          : out std_logic;              -- AGG.AGGR（stereo_core 在 start 時鎖定）
+    dlim          : out unsigned(6 downto 0);   -- AGG.DLIM（同上）
     -- 來自 stereo_ip
     busy          : in  std_logic;
     done          : in  std_logic;              -- 1 clk：整張影像完成（最後一個 B 回應）
@@ -88,6 +94,7 @@ architecture rtl of stereo_regs is
   constant A_WRB     : natural := 16#30# / 4;
   constant A_INWAIT  : natural := 16#34# / 4;
   constant A_OUTBLK  : natural := 16#38# / 4;
+  constant A_AGG     : natural := 16#3C# / 4;
 
   -- 依 WSTRB 合併寫入資料
   function merge(old : std_logic_vector(31 downto 0); new_d : std_logic_vector(31 downto 0);
@@ -106,6 +113,8 @@ architecture rtl of stereo_regs is
   signal r_inten                 : std_logic_vector(1 downto 0) := "00";
   signal r_intstat               : std_logic_vector(1 downto 0) := "00";
   signal r_done, r_cfg_err       : std_logic := '0';
+  signal r_aggr                  : std_logic := '0';
+  signal r_dlim                  : std_logic_vector(6 downto 0) := (others => '0');
   signal start_i                 : std_logic := '0';
   signal err_d                   : std_logic := '0';   -- sync_err or axi_err 的前一拍
 
@@ -133,6 +142,8 @@ begin
   src_l  <= unsigned(r_src_l(31 downto 8)) & x"00";
   src_r  <= unsigned(r_src_r(31 downto 8)) & x"00";
   dst    <= unsigned(r_dst(31 downto 8)) & x"00";
+  aggr   <= r_aggr;
+  dlim   <= unsigned(r_dlim);
   width  <= unsigned(r_width(10 downto 0));
   height <= unsigned(r_height(10 downto 0));
   irq    <= irq_i;
@@ -179,7 +190,7 @@ begin
               if w_strb(0) = '1' and w_data(0) = '1' and busy = '0' then
                 w := to_integer(unsigned(r_width(10 downto 0)));
                 h := to_integer(unsigned(r_height(10 downto 0)));
-                cfg_ok := w >= 5 and w <= MAX_W and h >= 5;
+                cfg_ok := w >= 5 and w <= MAX_W and h >= 5 and (r_aggr = '0' or w <= AGG_W);
                 if cfg_ok then
                   start_i   <= '1';
                   r_done    <= '0';
@@ -196,6 +207,8 @@ begin
             when A_DST     => r_dst    <= merge(r_dst,    w_data, w_strb);
             when A_WIDTH   => r_width  <= merge(r_width,  w_data, w_strb);
             when A_HEIGHT  => r_height <= merge(r_height, w_data, w_strb);
+            when A_AGG     => if w_strb(2) = '1' then r_aggr <= w_data(16); end if;
+                              if w_strb(3) = '1' then r_dlim <= w_data(30 downto 24); end if;
             when others    => null;
           end case;
         end if;
@@ -245,6 +258,10 @@ begin
             when A_WRB     => v := std_logic_vector(ppa_wr_bursts);
             when A_INWAIT  => v := std_logic_vector(ppa_in_wait);
             when A_OUTBLK  => v := std_logic_vector(ppa_out_blk);
+            when A_AGG     => v(30 downto 24) := r_dlim;
+                              v(23 downto 20) := x"9";
+                              v(16) := r_aggr;
+                              v(15 downto 0) := std_logic_vector(to_unsigned(AGG_W, 16));
             when others    => null;             -- CTRL 與未定義位址讀回 0
           end case;
           rdata_i  <= v;

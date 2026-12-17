@@ -19,7 +19,9 @@ entity tb_stereo_ip is
     H        : positive := 24;
     GAP_PCT  : natural  := 0;       -- 記憶體 R 隨機空拍
     WGAP_PCT : natural  := 0;       -- 記憶體 wready 隨機空拍
-    RUNS     : positive := 2
+    RUNS     : positive := 2;
+    AGGR     : boolean  := false;  -- AGG.AGGR（EXP_FILE 用 stream --aggr 產生）
+    DLIM     : natural  := 0        -- AGG.DLIM（EXP_FILE 用 stream --dlim N 產生）
   );
 end entity;
 
@@ -69,7 +71,7 @@ begin
   clk <= not clk after T / 2;
 
   dut : entity work.stereo_ip
-    generic map (D => 128, MAX_W => 1280, BANK => BANK)
+    generic map (D => 128, MAX_W => 1280, AGG_W => 512, BANK => BANK)
     port map (
       aclk => clk, aresetn => aresetn,
       s_axi_awaddr => awaddr, s_axi_awvalid => awvalid, s_axi_awready => awready,
@@ -246,6 +248,11 @@ begin
       wr(16#1C#, W);
       wr(16#20#, H);
       wr(16#0C#, 1);                       -- INT_ENABLE = DONE
+      if AGGR then
+        wr(16#3C#, DLIM * 2**24 + 16#10000#);   -- AGG.AGGR = 1
+      else
+        wr(16#3C#, DLIM * 2**24);
+      end if;
       wr(16#00#, 1);                       -- START
       t0 := cyc;
       n := 0;
