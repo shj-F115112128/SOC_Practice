@@ -35,7 +35,8 @@ double now_us(void)
 	return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
 }
 
-int cam_open(struct v4l2_cam *c, const char *dev, unsigned width, unsigned height, unsigned fps)
+static int open_fmt(struct v4l2_cam *c, const char *dev, unsigned width, unsigned height, unsigned fps,
+		    uint32_t pix)
 {
 	struct v4l2_capability cap;
 	struct v4l2_format fmt;
@@ -61,14 +62,14 @@ int cam_open(struct v4l2_cam *c, const char *dev, unsigned width, unsigned heigh
 	fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	fmt.fmt.pix.width = width;
 	fmt.fmt.pix.height = height;
-	fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+	fmt.fmt.pix.pixelformat = pix;
 	fmt.fmt.pix.field = V4L2_FIELD_NONE;
 	if (xioctl(c->fd, VIDIOC_S_FMT, &fmt) < 0) {
 		fprintf(stderr, "%s: VIDIOC_S_FMT: %s\n", dev, strerror(errno));
 		goto fail;
 	}
-	if (fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_YUYV) {
-		fprintf(stderr, "%s: YUYV not supported\n", dev);
+	if (fmt.fmt.pix.pixelformat != pix) {
+		fprintf(stderr, "%s: %.4s not supported\n", dev, (const char *)&pix);
 		goto fail;
 	}
 	c->width = fmt.fmt.pix.width;
@@ -118,6 +119,16 @@ int cam_open(struct v4l2_cam *c, const char *dev, unsigned width, unsigned heigh
 fail:
 	cam_close(c);
 	return -1;
+}
+
+int cam_open(struct v4l2_cam *c, const char *dev, unsigned width, unsigned height, unsigned fps)
+{
+	return open_fmt(c, dev, width, height, fps, V4L2_PIX_FMT_YUYV);
+}
+
+int cam_open_mjpeg(struct v4l2_cam *c, const char *dev, unsigned width, unsigned height, unsigned fps)
+{
+	return open_fmt(c, dev, width, height, fps, V4L2_PIX_FMT_MJPEG);
 }
 
 void cam_fixed_fps(struct v4l2_cam *c)
@@ -184,6 +195,7 @@ int cam_grab(struct v4l2_cam *c, struct cam_frame *f, int timeout_ms)
 	c->last_seq = b.sequence;
 
 	f->yuyv = c->buf[b.index];
+	f->bytes = b.bytesused;
 	f->index = b.index;
 	f->sequence = b.sequence;
 	f->t_us = b.timestamp.tv_sec * 1e6 + b.timestamp.tv_usec;

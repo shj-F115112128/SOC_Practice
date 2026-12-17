@@ -266,7 +266,8 @@ DDR → `ddr_reader` → PingPong（左、右）→ `stereo_core` → PingPong�
 | 3. 立體匹配 | FPGA | 以左圖為基準計算視差 |
 | 4. 左右一致性檢查 | FPGA + ARM | 再以右圖為基準計算一次，兩次結果相差超過 1 像素者視為不可靠 [4] |
 | 5. 距離 | ARM | 取畫面中央區域視差的主要峰值，換算 Z = f × B / d |
-| 6. 顯示 | ARM + FPGA | 中值濾波後寫入 DDR 畫面緩衝區，經 VDMA → rgb2dvi → HDMI，800 × 600 @ 60 Hz |
+| 6. 顯示處理（`-E`，[`driver/refine.c`](driver/refine.c)） | ARM（NEON） | 時間濾波 → 去除小雜點 → 補洞 → 依左影像亮度修正邊緣；補上的值只供顯示，距離只採用通過一致性檢查的像素 |
+| 7. 顯示 | ARM + FPGA | 寫入 DDR 畫面緩衝區（左影像、視差疊左影像、FPGA 原始視差、處理後視差），經 VDMA → rgb2dvi → HDMI，800 × 600 @ 60 Hz |
 
 HDMI 畫面緩衝區位於 0x3F000000，需在 device tree 以 `reserved-memory` 保留 16 MB。
 
@@ -283,7 +284,7 @@ Final/
 ├─ syn/            合成腳本
 ├─ vivado/         Zybo Z7-20 Block Design
 ├─ sw/             bare-metal 上板測試
-├─ driver/         Linux 驅動程式、應用程式（stereo_app、cam_stream、stereo_cam）
+├─ driver/         Linux 驅動程式、應用程式（stereo_app、cam_stream、stereo_cam、calib_cam）
 ├─ calib/          雙攝影機棋盤格校正、校正查表產生
 ├─ linux/          UVC 攝影機驅動程式模組
 ├─ Final_diagram/  設計圖
@@ -311,7 +312,7 @@ insmod videobuf2-vmalloc.ko; insmod uvcvideo.ko
 # 雙攝影機 + HDMI（需含 HDMI 的 bitstream；rgb2dvi 取自 Digilent vivado-library v2018.2-1）
 vivado -mode batch -source vivado/build_bd_hdmi.tcl -tclargs <build> 150 <vivado-library>
 python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      # 產生 rect.bin
-./stereo_cam -m rect.bin -H -C -A -D 48                           # 板子上：HDMI、一致性檢查、9 × 9 聚合、d ≤ 48
+./stereo_cam -m rect.bin -H -C -E -A                              # 板子上：HDMI、一致性檢查、顯示處理、9 × 9 聚合
 ```
 
 ---
@@ -366,6 +367,8 @@ python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      #
 | 9 × 9 聚合，DLIM = 48 | 7.5 % | 70 % |
 
 孤立雜點為視差與其 5 × 5 中值相差超過 2 的像素比例；兩次拍攝相隔數秒。
+
+顯示處理（板子實測，320 × 240）：HDMI 畫面中前後兩次擷取顏色明顯改變的像素，由未加時間濾波的 7 ~ 8 % 降為 0.8 %，HDMI 更新率約 30 fps；輸出與 Python 參考模型逐像素相同。
 
 PL 實際時脈為 142.857 MHz（PS 的 PLL 整數除頻結果）。運算核心只在開頭等第一批資料約 123 clk，之後不停頓。
 

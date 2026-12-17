@@ -25,6 +25,7 @@ struct hdmi {
 struct hdmi_view {
 	const uint8_t *left, *right, *disp;     /* w × h；disp 為 0 ~ 127 */
 	const uint8_t *checked;                 /* 左右一致性檢查後的視差（0 = 無效）；NULL = 沒做 */
+	const uint8_t *refined;                 /* refine.c 補洞、修邊後的視差；NULL = 沒做，改顯示中值濾波 */
 	unsigned w, h, roi_w, roi_h;
 	double z_m, d_px, inlier, fps, hw_ms;   /* z_m ≤ 0：無有效距離 */
 	double lr_keep;                         /* 通過左右一致性檢查的比例 */

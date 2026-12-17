@@ -31,7 +31,7 @@ all: module app
 module:
 	$(MAKE) -C $(KDIR) M=$(PWD) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) modules
 
-app: stereo_app cam_stream stereo_cam
+app: stereo_app cam_stream stereo_cam calib_cam
 
 stereo_app: stereo_app.c stereo.h stereo_agg.h
 	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -o $@ stereo_app.c
@@ -39,11 +39,14 @@ stereo_app: stereo_app.c stereo.h stereo_agg.h
 cam_stream: cam_stream.c v4l2_cam.c v4l2_cam.h stereo.h
 	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -o $@ cam_stream.c v4l2_cam.c
 
-stereo_cam: stereo_cam.c v4l2_cam.c v4l2_cam.h hdmi_out.c hdmi_out.h net_view.c net_view.h stereo.h stereo_agg.h
-	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -pthread -o $@ stereo_cam.c v4l2_cam.c hdmi_out.c net_view.c
+stereo_cam: stereo_cam.c v4l2_cam.c v4l2_cam.h hdmi_out.c hdmi_out.h net_view.c net_view.h refine.c refine.h stereo.h stereo_agg.h
+	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -pthread -o $@ stereo_cam.c v4l2_cam.c hdmi_out.c net_view.c refine.c -lm
+
+calib_cam: calib_cam.c v4l2_cam.c v4l2_cam.h
+	$(CROSS_COMPILE)gcc $(APP_CFLAGS) -o $@ calib_cam.c v4l2_cam.c
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(PWD) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) clean
-	rm -f stereo_app cam_stream stereo_cam
+	rm -f stereo_app cam_stream stereo_cam calib_cam
 
 endif

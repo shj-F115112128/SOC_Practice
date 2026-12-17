@@ -116,8 +116,15 @@ static void gray_panel(uint8_t *fb, int x0, int y0, const uint8_t *src, unsigned
 	for (unsigned y = 0; y < h; y++) {
 		uint8_t *p = fb + (size_t)(y0 + y) * STRIDE + 3 * x0;
 		const uint8_t *s = src + (size_t)y * w;
+		unsigned x = 0;
 
-		for (unsigned x = 0; x < w; x++, p += 3)
+		for (; x + 16 <= w; x += 16, p += 48) {
+			uint8x16_t g = vld1q_u8(s + x);
+			uint8x16x3_t c = { { g, g, g } };
+
+			vst3q_u8(p, c);
+		}
+		for (; x < w; x++, p += 3)
 			p[0] = p[1] = p[2] = s[x];
 	}
 }
@@ -130,6 +137,25 @@ static void disp_panel(uint8_t *fb, int x0, int y0, const uint8_t *d, unsigned w
 
 		for (unsigned x = 0; x < w; x++, p += 3)
 			memcpy(p, jet[s[x] & 127], 3);
+	}
+}
+
+/* 視差顏色與灰階影像各半混合：形狀看亮度、遠近看顏色。灰階先加 30，暗的物體才看得清楚 */
+static void overlay_panel(uint8_t *fb, int x0, int y0, const uint8_t *d, const uint8_t *g, unsigned w, unsigned h)
+{
+	disp_panel(fb, x0, y0, d, w, h);
+	for (unsigned y = 0; y < h; y++) {
+		uint8_t *p = fb + (size_t)(y0 + y) * STRIDE + 3 * x0;
+		const uint8_t *s = g + (size_t)y * w;
+
+		for (unsigned x = 0; x + 8 <= w; x += 8, p += 24) {
+			uint8x8x3_t c = vld3_u8(p);
+			uint8x8_t k = vqadd_u8(vld1_u8(s + x), vdup_n_u8(30));
+
+			for (int i = 0; i < 3; i++)
+				c.val[i] = vhadd_u8(c.val[i], k);
+			vst3_u8(p, c);
+		}
 	}
 }
 
@@ -279,26 +305,34 @@ void hdmi_draw(struct hdmi *o, const struct hdmi_view *v)
 	text(fb, 440, 64, 2, FG, s);
 
 	gray_panel(fb, GRID_X, GRID_Y, v->left, w, h);
-	gray_panel(fb, x1, GRID_Y, v->right, w, h);
+	if (v->refined)
+		overlay_panel(fb, x1, GRID_Y, v->refined, v->left, w, h);
+	else
+		gray_panel(fb, x1, GRID_Y, v->right, w, h);
 	disp_panel(fb, GRID_X, y1, dc, w, h);
-	if (v->checked) {                          /* 做兩次：填補較大的洞、去除較大的雜點 */
+	if (v->refined) {
+		/* 已處理完 */
+	} else if (v->checked) {                   /* 做兩次：填補較大的洞、去除較大的雜點 */
 		median3(v->checked, med1, w, h, 1);
 		median3(med1, med, w, h, 1);
 	} else {
 		median3(dc, med, w, h, 0);
 	}
-	disp_panel(fb, x1, y1, med, w, h);
+	disp_panel(fb, x1, y1, v->refined ? v->refined : med, w, h);
 	rect(fb, GRID_X + rx, GRID_Y + ry, v->roi_w, v->roi_h, ACCENT);
 	rect(fb, GRID_X + rx, y1 + ry, v->roi_w, v->roi_h, FG);
 	rect(fb, x1 + rx, y1 + ry, v->roi_w, v->roi_h, FG);
 
 	fill(fb, GRID_X, GRID_Y, 6 * 4 + 4, 11, BG);
 	text(fb, GRID_X + 2, GRID_Y + 2, 1, FG, "LEFT");
-	fill(fb, x1, GRID_Y, 6 * 5 + 4, 11, BG);
-	text(fb, x1 + 2, GRID_Y + 2, 1, FG, "RIGHT");
+	fill(fb, x1, GRID_Y, 6 * (v->refined ? 16 : 5) + 4, 11, BG);
+	text(fb, x1 + 2, GRID_Y + 2, 1, FG, v->refined ? "DEPTH ON CAMERA" : "RIGHT");
 	fill(fb, GRID_X, y1, 6 * 15 + 4, 11, BG);
 	text(fb, GRID_X + 2, y1 + 2, 1, FG, "DISPARITY FPGA");
-	if (v->checked) {
+	if (v->refined) {
+		fill(fb, x1, y1, 6 * 22 + 4, 11, BG);
+		text(fb, x1 + 2, y1 + 2, 1, FG, "LR + TEMPORAL + EDGE");
+	} else if (v->checked) {
 		fill(fb, x1, y1, 6 * 17 + 4, 11, BG);
 		text(fb, x1 + 2, y1 + 2, 1, FG, "LR CHECK + MEDIAN");
 	} else {

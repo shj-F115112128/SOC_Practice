@@ -46,6 +46,7 @@
 #include "stereo.h"
 #include "v4l2_cam.h"
 #include "hdmi_out.h"
+#include "refine.h"
 #include "net_view.h"
 #include "stereo_agg.h"
 
@@ -342,6 +343,108 @@ static int pick_by_bcd(const char *bcd, struct side *L, struct side *R)
 	return 0;
 }
 
+/*
+ * HDMI 顯示在另一條 thread 執行：主迴圈把要顯示的影像複製過來就繼續處理下一對；
+ * 顯示 thread 畫完後取最新的一張，來不及畫的直接被新的蓋掉，顯示較慢不會拖慢量測。
+ */
+struct show {
+	struct hdmi *hd;
+	struct refine *ref;        /* NULL = 不做補洞與修邊 */
+	struct hdmi_view v[2];     /* 影像指標指向同編號的 buf */
+	uint8_t *buf[2];           /* 左、右、視差、一致性檢查後的視差、修邊結果 */
+	int in;                    /* 主迴圈寫入的緩衝區；另一個由顯示 thread 使用 */
+	size_t npx;
+	pthread_t th;
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	int started, pending, quit;
+	unsigned long frames;
+	double t_ref, t_draw;      /* 累計時間（微秒） */
+};
+
+static void *show_thread(void *arg)
+{
+	struct show *s = arg;
+
+	pthread_mutex_lock(&s->mu);
+	for (;;) {
+		struct hdmi_view *v;
+		double t0, t1, t2;
+
+		while (!s->pending && !s->quit)
+			pthread_cond_wait(&s->cv, &s->mu);
+		if (s->quit)
+			break;
+		v = &s->v[s->in];
+		s->in = !s->in;
+		s->pending = 0;
+		pthread_mutex_unlock(&s->mu);
+		t0 = now_us();
+		if (s->ref)
+			refine_run(s->ref, v->checked, v->left, (uint8_t *)v->refined);
+		t1 = now_us();
+		hdmi_draw(s->hd, v);
+		t2 = now_us();
+		pthread_mutex_lock(&s->mu);
+		s->t_ref += t1 - t0;
+		s->t_draw += t2 - t1;
+		s->frames++;
+	}
+	pthread_mutex_unlock(&s->mu);
+	return NULL;
+}
+
+static int show_start(struct show *s, struct hdmi *hd, unsigned w, unsigned h, int edge)
+{
+	memset(s, 0, sizeof(*s));
+	s->hd = hd;
+	s->npx = (size_t)w * h;
+	s->buf[0] = malloc(5 * s->npx);
+	s->buf[1] = malloc(5 * s->npx);
+	if (!s->buf[0] || !s->buf[1] || (edge && !(s->ref = refine_new(w, h))))
+		return -1;
+	pthread_mutex_init(&s->mu, NULL);
+	pthread_cond_init(&s->cv, NULL);
+	if (pthread_create(&s->th, NULL, show_thread, s))
+		return -1;
+	s->started = 1;
+	return 0;
+}
+
+static void show_post(struct show *s, const struct hdmi_view *src)
+{
+	struct hdmi_view *v;
+	uint8_t *b;
+
+	pthread_mutex_lock(&s->mu);
+	v = &s->v[s->in];
+	b = s->buf[s->in];
+	*v = *src;
+	v->left = memcpy(b, src->left, s->npx);
+	v->right = memcpy(b + s->npx, src->right, s->npx);
+	v->disp = memcpy(b + 2 * s->npx, src->disp, s->npx);
+	if (src->checked)
+		v->checked = memcpy(b + 3 * s->npx, src->checked, s->npx);
+	v->refined = s->ref ? b + 4 * s->npx : NULL;
+	s->pending = 1;
+	pthread_cond_signal(&s->cv);
+	pthread_mutex_unlock(&s->mu);
+}
+
+static void show_stop(struct show *s)
+{
+	if (s->started) {
+		pthread_mutex_lock(&s->mu);
+		s->quit = 1;
+		pthread_cond_signal(&s->cv);
+		pthread_mutex_unlock(&s->mu);
+		pthread_join(s->th, NULL);
+	}
+	refine_free(s->ref);
+	free(s->buf[0]);
+	free(s->buf[1]);
+}
+
 static void usage(void)
 {
 	fprintf(stderr,
@@ -355,6 +458,8 @@ static void usage(void)
 		"  -T  host:port  stream images, disparity and distance to a PC (stereo_view.py)\n"
 		"  -A  cost aggregation in stereo_ip\n"
 		"  -D  search limit: only disparities <= N are compared (default 0 = no limit)\n"
+		"  -E  HDMI: temporal filter, fill holes, align edges, overlay on camera (with -H -C); display only,\n"
+		"      distance still uses the checked disparity\n"
 		"  -S  disparity shown as full-scale red on HDMI (default 32)\n");
 }
 
@@ -367,13 +472,14 @@ int main(int argc, char **argv)
 	unsigned long npairs = 0, n = 0, n_sec = 0, saved = 0;
 	unsigned dlim = 0, win;
 	unsigned scale = 32;              /* HDMI 色階上限（視差） */
-	int use_hw = 1, use_hdmi = 0, use_lr = 0, use_agg = 0, opt, sfd = -1, ret = 1;
+	int use_hw = 1, use_hdmi = 0, use_lr = 0, use_agg = 0, use_edge = 0, opt, sfd = -1, ret = 1;
 	uint8_t *dl = NULL, *dr = NULL, *dc = NULL, *fl = NULL;	/* -C 用的一般記憶體緩衝區 */
 	double s_lr = 0;
 	struct hdmi hd = { .fd = -1 };
+	struct show show = { .started = 0 };
 	struct net_view nv = { .fd = -1 };
 	const char *net_dst = NULL;
-	double cur_fps = 0, cur_hw = 0, cur_lr = 0, s_disp = 0;
+	double cur_fps = 0, cur_hw = 0, cur_lr = 0;
 	float fpx = 0, base = 0;
 	struct stereo_info info;
 	uint8_t *dma = NULL;
@@ -381,7 +487,7 @@ int main(int argc, char **argv)
 	double s_dt = 0, s_conv = 0, s_hw = 0, s_cyc = 0, s_inl = 0, s_med = 0, dest;
 	unsigned long n_med = 0, drop_sec = 0, skip_sec = 0;
 
-	while ((opt = getopt(argc, argv, "l:r:w:h:f:n:m:F:B:c:o:s:NL:HCT:AS:D:")) != -1) {
+	while ((opt = getopt(argc, argv, "l:r:w:h:f:n:m:F:B:c:o:s:NL:HCET:AS:D:")) != -1) {
 		switch (opt) {
 		case 'l': L.dev = optarg; break;
 		case 'r': R.dev = optarg; break;
@@ -404,6 +510,7 @@ int main(int argc, char **argv)
 		case 'L': left_bcd = optarg; break;
 		case 'H': use_hdmi = 1; break;
 		case 'C': use_lr = 1; break;
+		case 'E': use_edge = 1; break;
 		case 'T': net_dst = optarg; break;
 		case 'A': use_agg = 1; break;
 		case 'D': dlim = strtoul(optarg, NULL, 0); break;
@@ -413,6 +520,10 @@ int main(int argc, char **argv)
 	}
 	if (scale < 1 || scale >= DMAX) {
 		fprintf(stderr, "-S: 1 ~ %d\n", DMAX - 1);
+		return 1;
+	}
+	if (use_edge && (!use_hdmi || !use_lr)) {
+		fprintf(stderr, "-E needs -H and -C\n");
 		return 1;
 	}
 	if (outdir && !every)
@@ -503,6 +614,10 @@ int main(int argc, char **argv)
 		}
 		if (hdmi_open(&hd, scale) < 0)
 			goto out;
+		if (show_start(&show, &hd, w, h, use_edge) < 0) {
+			fprintf(stderr, "cannot start the display thread\n");
+			goto out;
+		}
 	}
 	if (net_dst) {
 		if (!use_hw) {
@@ -627,10 +742,8 @@ int main(int argc, char **argv)
 						.z_m = (dest > 0 && fpx > 0 && base > 0) ? fpx * base / dest : 0,
 						.fps = cur_fps, .hw_ms = cur_hw, .lr_keep = cur_lr,
 					};
-					double t3 = now_us();
 
-					hdmi_draw(&hd, &v);
-					s_disp += now_us() - t3;
+					show_post(&show, &v);
 				}
 			}
 		}
@@ -670,8 +783,20 @@ int main(int argc, char **argv)
 					cur_lr = s_lr / n_sec;
 					printf("  LR keep %3.0f%%", 100 * cur_lr);
 				}
-				if (use_hdmi)
-					printf("  hdmi %.1f ms", s_disp / n_sec / 1e3);
+				if (use_hdmi) {
+					unsigned long k;
+					double tr, td;
+
+					pthread_mutex_lock(&show.mu);
+					k = show.frames;
+					tr = show.t_ref;
+					td = show.t_draw;
+					show.frames = 0;
+					show.t_ref = show.t_draw = 0;
+					pthread_mutex_unlock(&show.mu);
+					printf("  hdmi %.1f fps (edge %.1f + draw %.1f ms)", k / sec,
+					       k ? tr / k / 1e3 : 0, k ? td / k / 1e3 : 0);
+				}
 				if (n_med) {
 					double d = s_med / n_med;
 
@@ -688,7 +813,7 @@ int main(int argc, char **argv)
 			fflush(stdout);
 			t_sec = t1;
 			n_sec = n_med = 0;
-			s_dt = s_conv = s_hw = s_cyc = s_inl = s_med = s_disp = s_lr = 0;
+			s_dt = s_conv = s_hw = s_cyc = s_inl = s_med = s_lr = 0;
 			drop_sec = drop;
 			skip_sec = skip;
 		}
@@ -701,6 +826,7 @@ int main(int argc, char **argv)
 out:
 	release(&L);
 	release(&R);
+	show_stop(&show);
 	if (use_hdmi)
 		hdmi_close(&hd);
 	net_view_close(&nv);
