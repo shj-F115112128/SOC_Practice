@@ -31,6 +31,7 @@ struct rgb { uint8_t r, g, b; };
 static const struct rgb BG = { 20, 20, 20 }, FG = { 255, 255, 255 }, DIM = { 170, 170, 170 },
 			ACCENT = { 255, 200, 60 };
 static uint8_t jet[128][3];       /* 視差 → 色彩（G、B、R 順序），0 = 無效，黑色 */
+static unsigned jet_max;          /* 色階上限（視差，-S） */
 
 /* 5 × 7 點陣字型：空白、數字、標點、大寫字母 */
 static const char GLYPH_CH[] = " 0123456789.=-%:/()+ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -159,6 +160,38 @@ static void overlay_panel(uint8_t *fb, int x0, int y0, const uint8_t *d, const u
 	}
 }
 
+/* 色階說明：視差 1 ~ jet_max 的顏色條，刻度標視差與距離 Z = f × B / d；黑色 = 無效 */
+static void legend_panel(uint8_t *fb, int x0, int y0, unsigned w, unsigned h, double fb_m)
+{
+	int bx = x0 + 20, by = y0 + 60, bw = (int)w - 40, bh = 28;
+	char s[32];
+
+	fill(fb, x0, y0, w, h, BG);
+	text(fb, x0 + 20, y0 + 30, 2, FG, "COLOR = DISPARITY");
+	for (int i = 0; i < bw; i++) {
+		unsigned d = 1 + (unsigned)i * (jet_max - 1) / (bw - 1);
+		struct rgb c = { jet[d][2], jet[d][0], jet[d][1] };
+
+		fill(fb, bx + i, by, 1, bh, c);
+	}
+	for (int k = 0; k <= 4; k++) {
+		unsigned d = k ? jet_max * k / 4 : 1;
+		int x = bx + (int)((d - 1) * (bw - 1) / (jet_max - 1));
+
+		fill(fb, x, by + bh, 1, 6, FG);
+		snprintf(s, sizeof(s), "%u", d);
+		text(fb, x - 3 * (int)strlen(s), by + bh + 10, 1, FG, s);
+		if (fb_m > 0) {
+			snprintf(s, sizeof(s), "%.1fM", fb_m / d);
+			text(fb, x - 3 * (int)strlen(s), by + bh + 24, 1, DIM, s);
+		}
+	}
+	text(fb, bx, by + bh + 46, 1, DIM, fb_m > 0 ? "D (PX) / DISTANCE" : "D (PX)");
+	fill(fb, bx, by + bh + 70, 20, 14, (struct rgb){ 0, 0, 0 });
+	rect(fb, bx, by + bh + 70, 20, 14, DIM);
+	text(fb, bx + 28, by + bh + 74, 1, FG, "BLACK = INVALID (UNIQUENESS / LR CHECK)");
+}
+
 /*
  * 3 × 3 中值濾波，NEON 一次算 16 個像素。
  * 9 個鄰點各是一個 16 lane 的向量，以奇偶交換排序（odd-even transposition sort，9 輪 36 個比較交換，
@@ -230,6 +263,7 @@ int hdmi_open(struct hdmi *o, unsigned dmax)
 	volatile uint32_t *r;
 
 	memset(o, 0, sizeof(*o));
+	jet_max = dmax < 127 ? dmax : 127;
 	for (int d = 1; d < 128; d++) {            /* jet：遠（d 小）藍、近（d 大）紅 */
 		double t = (unsigned)d < dmax ? (double)d / dmax : 1.0;
 		double cr = 1.5 - 4 * (t - 0.75 < 0 ? 0.75 - t : t - 0.75);
@@ -272,7 +306,7 @@ int hdmi_open(struct hdmi *o, unsigned dmax)
 
 void hdmi_draw(struct hdmi *o, const struct hdmi_view *v)
 {
-	static uint8_t *med, *med1, *dc;
+	static uint8_t *med, *dc;
 	uint8_t *fb = o->shadow;
 	unsigned w = v->w, h = v->h;
 	int x1 = GRID_X + w, y1 = GRID_Y + h;
@@ -283,7 +317,6 @@ void hdmi_draw(struct hdmi *o, const struct hdmi_view *v)
 		return;
 	if (!med) {
 		med = malloc((size_t)w * h);
-		med1 = malloc((size_t)w * h);
 		dc = malloc((size_t)w * h);
 	}
 	memcpy(dc, v->disp, (size_t)w * h);       /* 視差在不經 cache 的 DMA 緩衝區，先整塊複製出來 */
@@ -295,7 +328,10 @@ void hdmi_draw(struct hdmi *o, const struct hdmi_view *v)
 	else
 		snprintf(s, sizeof(s), "Z --");
 	text(fb, GRID_X, 38, 6, ACCENT, s);
-	if (v->checked)
+	if (v->hw_lr)
+		snprintf(s, sizeof(s), "D %.1f PX  IN %.0f%%  VALID %.0f%%", v->d_px, 100 * v->inlier,
+			 100 * v->lr_keep);
+	else if (v->checked)
 		snprintf(s, sizeof(s), "D %.1f PX  IN %.0f%%  LR %.0f%%", v->d_px, 100 * v->inlier,
 			 100 * v->lr_keep);
 	else
@@ -303,6 +339,14 @@ void hdmi_draw(struct hdmi *o, const struct hdmi_view *v)
 	text(fb, 440, 40, 2, FG, s);
 	snprintf(s, sizeof(s), "%.1f FPS  HW %.2f MS", v->fps, v->hw_ms);
 	text(fb, 440, 64, 2, FG, s);
+	if (v->align) {
+		/* 寬度上限約 30 字（x = 440 ~ 800） */
+		if (v->align > 0)
+			snprintf(s, sizeof(s), "ALIGN %.1f>%.1f PX ZOOM %.2f", v->align_px, v->align_res, v->align_zoom);
+		else
+			snprintf(s, sizeof(s), "ALIGN OK %.1f PX ZOOM %.2f", v->align_px, v->align_zoom);
+		text(fb, 440, 84, 2, DIM, s);
+	}
 
 	gray_panel(fb, GRID_X, GRID_Y, v->left, w, h);
 	if (v->refined)
@@ -312,29 +356,39 @@ void hdmi_draw(struct hdmi *o, const struct hdmi_view *v)
 	disp_panel(fb, GRID_X, y1, dc, w, h);
 	if (v->refined) {
 		/* 已處理完 */
-	} else if (v->checked) {                   /* 做兩次：填補較大的洞、去除較大的雜點 */
-		median3(v->checked, med1, w, h, 1);
-		median3(med1, med, w, h, 1);
+	} else if (v->checked || v->hw_lr) {
+		/* 一致性檢查後的視差原樣顯示，無效（0）為黑色，不補洞 */
 	} else {
 		median3(dc, med, w, h, 0);
 	}
-	disp_panel(fb, x1, y1, v->refined ? v->refined : med, w, h);
+	if (v->hw_lr)
+		legend_panel(fb, x1, y1, w, h, v->fb_m);
+	else
+		disp_panel(fb, x1, y1, v->refined ? v->refined : v->checked ? v->checked : med, w, h);
 	rect(fb, GRID_X + rx, GRID_Y + ry, v->roi_w, v->roi_h, ACCENT);
 	rect(fb, GRID_X + rx, y1 + ry, v->roi_w, v->roi_h, FG);
-	rect(fb, x1 + rx, y1 + ry, v->roi_w, v->roi_h, FG);
+	if (!v->hw_lr)
+		rect(fb, x1 + rx, y1 + ry, v->roi_w, v->roi_h, FG);
 
 	fill(fb, GRID_X, GRID_Y, 6 * 4 + 4, 11, BG);
 	text(fb, GRID_X + 2, GRID_Y + 2, 1, FG, "LEFT");
 	fill(fb, x1, GRID_Y, 6 * (v->refined ? 16 : 5) + 4, 11, BG);
 	text(fb, x1 + 2, GRID_Y + 2, 1, FG, v->refined ? "DEPTH ON CAMERA" : "RIGHT");
-	fill(fb, GRID_X, y1, 6 * 15 + 4, 11, BG);
-	text(fb, GRID_X + 2, y1 + 2, 1, FG, "DISPARITY FPGA");
-	if (v->refined) {
+	if (v->hw_lr) {
+		fill(fb, GRID_X, y1, 6 * 32 + 4, 11, BG);
+		text(fb, GRID_X + 2, y1 + 2, 1, FG, "DISPARITY FPGA (UNIQUENESS + LR)");
+	} else {
+		fill(fb, GRID_X, y1, 6 * 15 + 4, 11, BG);
+		text(fb, GRID_X + 2, y1 + 2, 1, FG, "DISPARITY FPGA");
+	}
+	if (v->hw_lr) {
+		/* 色階說明，沒有標題列 */
+	} else if (v->refined) {
 		fill(fb, x1, y1, 6 * 22 + 4, 11, BG);
 		text(fb, x1 + 2, y1 + 2, 1, FG, "LR + TEMPORAL + EDGE");
 	} else if (v->checked) {
-		fill(fb, x1, y1, 6 * 17 + 4, 11, BG);
-		text(fb, x1 + 2, y1 + 2, 1, FG, "LR CHECK + MEDIAN");
+		fill(fb, x1, y1, 6 * 8 + 4, 11, BG);
+		text(fb, x1 + 2, y1 + 2, 1, FG, "LR CHECK");
 	} else {
 		fill(fb, x1, y1, 6 * 10 + 4, 11, BG);
 		text(fb, x1 + 2, y1 + 2, 1, FG, "MEDIAN 3X3");

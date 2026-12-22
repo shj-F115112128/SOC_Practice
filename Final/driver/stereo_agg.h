@@ -72,4 +72,52 @@ static inline int stereo_set_agg(int sfd, int on, unsigned dlim, unsigned width,
 	return ok ? 0 : -1;
 }
 
+/*
+ * 視差可信度檢查（FILT 暫存器 0x58，START 時鎖定）：c1 = 最小 cost、c2 = 與最佳視差相差 2 以上的最小 cost
+ *   uniq：(c2 - c1) * 64 < c1 * uniq 時視差輸出 0（唯一性檢查，0 ~ 63，0 = 關閉）
+ *   tex ：c2 - c1 < tex 時視差輸出 0（低紋理門檻，0 ~ 4095，0 = 關閉）
+ * 成功回傳 0；bitstream 不含此功能時，關閉（0, 0）視為成功、開啟回傳 -1
+ */
+#define STEREO_FILT         0x58
+#define STEREO_FILT_VAL(u, t) (((uint32_t)(t) << 16) | (uint32_t)(u))
+#define STEREO_FILT_LR      0x80000000u
+
+static inline int stereo_set_filt_lr(unsigned uniq, unsigned tex, int lr);
+
+static inline int stereo_set_filt(unsigned uniq, unsigned tex)
+{
+	return stereo_set_filt_lr(uniq, tex, 0);
+}
+
+/* lr = 1：FILT.LR，stereo_ip 做左右一致性檢查（寬度 >= 192）；bitstream 不支援時回傳 -1（不印訊息） */
+static inline int stereo_set_filt_lr(unsigned uniq, unsigned tex, int lr)
+{
+	volatile uint32_t *regs;
+	uint32_t want = STEREO_FILT_VAL(uniq, tex) | (lr ? STEREO_FILT_LR : 0);
+	int mfd, ok;
+
+	if (uniq > 63 || tex > 4095) {
+		fprintf(stderr, "uniqueness must be 0 ~ 63, texture threshold 0 ~ 4095\n");
+		return -1;
+	}
+	mfd = open("/dev/mem", O_RDWR | O_SYNC);
+	if (mfd < 0) {
+		perror("/dev/mem");
+		return -1;
+	}
+	regs = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, STEREO_REG_PHYS);
+	if (regs == MAP_FAILED) {
+		perror("mmap stereo regs");
+		close(mfd);
+		return -1;
+	}
+	regs[STEREO_FILT / 4] = want;
+	ok = regs[STEREO_FILT / 4] == want;
+	munmap((void *)regs, 0x1000);
+	close(mfd);
+	if (!ok && !lr)
+		fprintf(stderr, "uniqueness / texture check: not in this bitstream\n");
+	return ok ? 0 : -1;
+}
+
 #endif

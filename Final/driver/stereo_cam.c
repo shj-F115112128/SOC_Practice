@@ -4,6 +4,8 @@
  * 每一對影像：
  *   1. 兩顆攝影機各自 DQBUF，依時間戳配對（相差 ≤ 半個 frame 才算同一對，否則丟掉較舊的那張）
  *   2. YUYV 取 Y 成灰階；有校正查表（-m）時同時做校正（rectification，SRM2 雙線性內插、SRM1 最近鄰）
+ *      bitstream 含校正硬體（stereo_ip RECT 暫存器）且查表為 SRM2 時，校正改由 FPGA 做：
+ *      ARM 只取 Y，未校正灰階放在 DMA 緩衝區後段，stereo_ip 先校正再算視差（-R 強制用 ARM 校正）
  *   3. 左右灰階複製進 /dev/stereo 的 DMA 緩衝區，STEREO_IOC_RUN 由 stereo_ip 計算視差圖
  *   3a.（-C）左右一致性檢查：左右影像各自水平翻轉後對調再算一次，得到以右圖為基準的視差 D_R；
  *        左圖像素 x 的視差 d 若 |D_R(x − d) − d| > 1（被遮擋或匹配錯誤）就設為 0（無效）
@@ -19,6 +21,9 @@
  *              [-C]（左右一致性檢查，stereo_ip 每對多算一次；ROI 距離只用通過檢查的像素）
  *              [-A]（stereo_ip 開啟代價聚合，寬度不可超過 AGG_W，見 stereo_agg.h）
  *              [-T 電腦IP:port]（以 TCP 把左右圖、視差圖與距離傳到電腦，電腦端執行 stereo_view.py 顯示）
+ *              [-R]（校正用 ARM 軟體做，不用 FPGA）[-V]（FPGA 校正時每對都和 ARM 軟體校正逐像素比對）
+ *              [-U 唯一性比例 /64] [-X 低紋理門檻]（stereo_ip 把不可信的視差設為 0，見 stereo_agg.h）
+ *              -C 時 bitstream 支援就由 stereo_ip 做左右一致性檢查（每對一次）；[-Q] 強制改用 ARM（跑兩次）
  *
  * 校正查表檔（little-endian），由 PC 端校正程式 calib/stereo_calib.py 產生：
  *   char  magic[4] = "SRM2"（雙線性）或 "SRM1"（最近鄰，舊格式）
@@ -32,6 +37,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -49,6 +55,8 @@
 #include "refine.h"
 #include "net_view.h"
 #include "stereo_agg.h"
+#include "stereo_rect.h"
+#include "autoalign.h"
 
 #define DEV_STEREO  "/dev/" STEREO_DEV_NAME
 #define MAP_NONE    0xFFFFFFFFu
@@ -70,6 +78,10 @@ struct side {
 	uint32_t *map;             /* 校正查表，序號已換成 YUYV 緩衝區內的 byte offset；NULL = 不校正 */
 	int bilinear;              /* map 為 SRM2：bit 24~31 是內插權重 */
 	uint8_t *gray;
+	uint8_t *vgray;            /* -V：ARM 軟體校正結果，和 FPGA 比對 */
+	uint64_t *hwmap;           /* 硬體格式的查表（SRM2 才有） */
+	uint32_t *srm;             /* 檔案中的原始查表（原圖序號；-G 自動對齊時修改後重建 map、hwmap） */
+	unsigned span;             /* 硬體查表需要的原圖列數 */
 	unsigned long skipped;     /* 配對不到而丟掉的張數 */
 };
 
@@ -88,6 +100,40 @@ static int save_pgm(const char *path, const uint8_t *p, unsigned w, unsigned h, 
 }
 
 /* 讀校正查表；f、B 寫回 *fpx、*base（命令列 -F、-B 優先） */
+/* srm（原圖序號）→ 硬體查表 hwmap 與 ARM 用的 map（YUYV 緩衝區 byte offset） */
+static int map_prepare(struct side *s, unsigned w, unsigned h, const char *path)
+{
+	size_t i, n = (size_t)w * h;
+
+	/* 硬體查表要用原圖序號 */
+	if (s->bilinear && w % 2 == 0) {
+		if (!s->hwmap)
+			s->hwmap = malloc(rect_map_words(w, h) * sizeof(uint64_t));
+		if (s->hwmap)
+			s->span = rect_build_map(s->srm, w, h, s->hwmap);
+	}
+	/* 原始像素序號 → YUYV 緩衝區內 Y 的 byte offset（SRM2 保留 bit 24~31 的權重） */
+	for (i = 0; i < n; i++) {
+		uint32_t m = s->srm[i], idx = s->bilinear ? m & 0xFFFFFF : m, off;
+
+		s->map[i] = m;
+		if (m == MAP_NONE)
+			continue;
+		/* SRM2 的四個鄰點都要在影像內：x0 ≤ w − 2、y0 ≤ h − 2 */
+		if (idx >= n || (s->bilinear && (idx % w > w - 2 || idx / w > h - 2))) {
+			fprintf(stderr, "%s: entry %zu out of range\n", path, i);
+			return -1;
+		}
+		off = (idx / w) * s->cam.stride + 2 * (idx % w);
+		if (off > 0xFFFFFF) {
+			fprintf(stderr, "%s: image too large for SRM2\n", path);
+			return -1;
+		}
+		s->map[i] = s->bilinear ? off | (m & 0xFF000000u) : off;
+	}
+	return 0;
+}
+
 static int load_rect(const char *path, unsigned w, unsigned h, struct side *L, struct side *R,
 		     float *fpx, float *base)
 {
@@ -119,31 +165,14 @@ static int load_rect(const char *path, unsigned w, unsigned h, struct side *L, s
 		*base = fb[1];
 
 	for (k = 0; k < 2; k++) {
-		size_t i;
-
+		s[k]->srm = malloc(n * sizeof(uint32_t));
 		s[k]->map = malloc(n * sizeof(uint32_t));
-		if (!s[k]->map || fread(s[k]->map, 4, n, fp) != n) {
+		if (!s[k]->srm || !s[k]->map || fread(s[k]->srm, 4, n, fp) != n) {
 			fprintf(stderr, "%s: short file\n", path);
 			goto out;
 		}
-		/* 原始像素序號 → YUYV 緩衝區內 Y 的 byte offset（SRM2 保留 bit 24~31 的權重） */
-		for (i = 0; i < n; i++) {
-			uint32_t m = s[k]->map[i], idx = s[k]->bilinear ? m & 0xFFFFFF : m, off;
-
-			if (m == MAP_NONE)
-				continue;
-			/* SRM2 的四個鄰點都要在影像內：x0 ≤ w − 2、y0 ≤ h − 2 */
-			if (idx >= n || (s[k]->bilinear && (idx % w > w - 2 || idx / w > h - 2))) {
-				fprintf(stderr, "%s: entry %zu out of range\n", path, i);
-				goto out;
-			}
-			off = (idx / w) * s[k]->cam.stride + 2 * (idx % w);
-			if (off > 0xFFFFFF) {
-				fprintf(stderr, "%s: image too large for SRM2\n", path);
-				goto out;
-			}
-			s[k]->map[i] = s[k]->bilinear ? off | (m & 0xFF000000u) : off;
-		}
+		if (map_prepare(s[k], w, h, path) < 0)
+			goto out;
 	}
 	ret = 0;
 out:
@@ -151,14 +180,13 @@ out:
 	return ret;
 }
 
-/* YUYV → 灰階，有查表時同時校正 */
-static void to_gray(struct side *s, unsigned w, unsigned h)
+/* YUYV → 灰階（dst），use_map = 1 且有查表時同時校正 */
+static void to_gray(struct side *s, uint8_t *dst, int use_map, unsigned w, unsigned h)
 {
 	const uint8_t *src = s->f.yuyv;
-	uint8_t *dst = s->gray;
 	size_t i, n = (size_t)w * h, st = s->cam.stride;
 
-	if (!s->map) {
+	if (!s->map || !use_map) {
 		yuyv_to_gray(src, s->cam.stride, dst, w, h);
 		return;
 	}
@@ -191,15 +219,32 @@ static void to_gray(struct side *s, unsigned w, unsigned h)
 
 struct gray_job {
 	struct side *s;
+	int hw_rect, verify;
 	unsigned w, h;
 };
 
+/* FPGA 校正時只取 Y（-V 另外用 ARM 校正一份來比對），否則 ARM 取 Y 同時校正 */
+static void gray_job_run(struct gray_job *j)
+{
+	to_gray(j->s, j->s->gray, !j->hw_rect, j->w, j->h);
+	if (j->hw_rect && j->verify)
+		to_gray(j->s, j->s->vgray, 1, j->w, j->h);
+}
+
 static void *gray_thread(void *arg)
 {
-	struct gray_job *j = arg;
-
-	to_gray(j->s, j->w, j->h);
+	gray_job_run(arg);
 	return NULL;
+}
+
+/* -V：FPGA 與 ARM 校正結果不同的像素數 */
+static unsigned long count_diff(const uint8_t *a, const uint8_t *b, size_t n)
+{
+	unsigned long d = 0;
+
+	for (size_t i = 0; i < n; i++)
+		d += a[i] != b[i];
+	return d;
 }
 
 static int grab(struct side *s)
@@ -222,6 +267,79 @@ static void release(struct side *s)
 		cam_release(&s->cam, &s->f);
 		s->have = 0;
 	}
+}
+
+/*
+ * -G：開機自動對齊（說明見 autoalign.h）。取 npairs 對影像，以目前查表在 ARM 上校正，
+ * 量測左右同一特徵點的列差並擬合 dy = a·x + b·y + c，修正右圖查表。
+ * 回傳 1 = 已修正、0 = 不需修正或特徵點不足（保留原查表）、-1 = 錯誤
+ */
+static int auto_align(struct side *L, struct side *R, unsigned w, unsigned h, unsigned dmax,
+		      unsigned npairs, const char *path, double *before, double *after, double *zoom)
+{
+	struct align_pts *p = calloc(1, sizeof(*p));
+	double c[3], half = 500000.0 / 30, mb = 0, ma = 0;
+
+	*zoom = 1;
+	unsigned got = 0, tries = 0;
+	int inl, ret = 0;
+
+	if (!p)
+		return -1;
+	while (got < npairs && tries++ < 20 * npairs && !stop) {
+		double dt;
+
+		if (grab(L) < 0 || grab(R) < 0) {
+			ret = -1;
+			goto out;
+		}
+		dt = L->f.t_us - R->f.t_us;
+		if (dt > half) {
+			release(R);
+			continue;
+		}
+		if (dt < -half) {
+			release(L);
+			continue;
+		}
+		/* 前幾張曝光還沒穩定，略過；之後每 5 對取一對（場景有人走動時取不同畫面） */
+		if (tries > 10 && tries % 5 == 0) {
+			to_gray(L, L->gray, 1, w, h);
+			to_gray(R, R->gray, 1, w, h);
+			align_collect(p, L->gray, R->gray, w, h, dmax);
+			got++;
+		}
+		release(L);
+		release(R);
+	}
+	inl = align_fit(p, c, &mb, &ma);
+	*before = mb;
+	*after = ma;
+	if (inl < 0) {
+		printf("auto-align: only %u feature points, keeping %s (point the cameras at a textured scene)\n",
+		       p->n, path);
+		goto out;
+	}
+	printf("auto-align: %u pairs, %u points, %d inliers; row error before %.2f px\n", got, p->n, inl, mb);
+	printf("auto-align: dy = %+.5f x %+.5f y %+.2f (rotation %+.2f deg, vertical scale %+.2f %%), "
+	       "residual %.2f px\n", c[0], c[1], c[2], atan(c[0]) * 180 / M_PI, c[1] * 100, ma);
+	if (mb < 0.25) {
+		printf("auto-align: already aligned, keeping the row alignment of %s\n", path);
+	} else {
+		align_apply(R->srm, w, h, c);
+		ret = 1;
+	}
+out:
+	/* 裁掉黑邊（相機視野外的區域）：兩張圖以中心同倍率放大，焦距隨之放大 */
+	*zoom = align_crop(L->srm, R->srm, w, h, 1.3);
+	if (*zoom > 1)
+		printf("auto-align: zoom x%.3f to remove the black borders\n", *zoom);
+	else if (*zoom <= 0)
+		printf("auto-align: black borders need more than x1.3 zoom, kept\n");
+	if (ret >= 0 && (map_prepare(L, w, h, "auto-align") < 0 || map_prepare(R, w, h, "auto-align") < 0))
+		ret = -1;
+	free(p);
+	return ret;
 }
 
 /*
@@ -283,6 +401,17 @@ static void flip_rows(const uint8_t *in, uint8_t *out, unsigned w, unsigned h)
  * 第 y 列第 w − 1 − xr 個值就是右圖像素 xr 的視差 D_R(xr)。
  * Dl(x) = d 時對應右圖 xr = x − d，|D_R(xr) − d| ≤ 1 才保留，否則寫 0。回傳保留比例（只算 d > 0）。
  */
+/* 內部像素中視差 > 0 的比例 */
+static double valid_ratio(const uint8_t *d, unsigned w, unsigned h)
+{
+	unsigned long n = 0;
+
+	for (unsigned y = 2; y + 2 < h; y++)
+		for (unsigned x = 2; x + 2 < w; x++)
+			n += d[(size_t)y * w + x] != 0;
+	return (double)n / ((w - 4) * (h - 4));
+}
+
 static double lr_check(const uint8_t *Dl, const uint8_t *Drf, uint8_t *out, unsigned w, unsigned h)
 {
 	unsigned long tot = 0, keep = 0;
@@ -460,7 +589,16 @@ static void usage(void)
 		"  -D  search limit: only disparities <= N are compared (default 0 = no limit)\n"
 		"  -E  HDMI: temporal filter, fill holes, align edges, overlay on camera (with -H -C); display only,\n"
 		"      distance still uses the checked disparity\n"
-		"  -S  disparity shown as full-scale red on HDMI (default 32)\n");
+		"  -S  disparity shown as full-scale red on HDMI (default 32)\n"
+		"  -R  rectify on the ARM even if the bitstream has the rectification unit\n"
+		"  -V  with FPGA rectification: also rectify on the ARM and count differing pixels\n"
+		"  -U  uniqueness check in stereo_ip: reject if (c2 - c1) * 64 < c1 * U (0 ~ 63, default 0 = off)\n"
+		"  -X  texture threshold in stereo_ip: reject if c2 - c1 < X (default 0 = off)\n"
+		"      c1 = best cost, c2 = best cost at least 2 disparities away; rejected pixels get disparity 0\n"
+		"  -Q  with -C: left-right check on the ARM (two stereo_ip runs) even if the bitstream can do it\n"
+		"  -G  N  auto-align at start: measure the row error of N image pairs (scene features, no checkerboard)\n"
+		"         and correct the right camera's map (vertical shift, roll, vertical scale), then zoom both\n"
+		"         images just enough to remove the black borders (f is scaled with it), e.g. -G 10\n");
 }
 
 int main(int argc, char **argv)
@@ -468,11 +606,20 @@ int main(int argc, char **argv)
 	/* fd = -1：cam_open 失敗時 cam_close 不會去關到 fd 0 */
 	struct side L = { .dev = "/dev/video0", .cam.fd = -1 }, R = { .dev = "/dev/video1", .cam.fd = -1 };
 	const char *rect = NULL, *outdir = NULL, *left_bcd = NULL;
+	unsigned align_n = 0;
+	double al_before = 0, al_after = 0, al_zoom = 1;
+	int aligned = 0;
 	unsigned w = 320, h = 240, fps = 30, every = 0, rw = 0, rh = 0;
 	unsigned long npairs = 0, n = 0, n_sec = 0, saved = 0;
-	unsigned dlim = 0, win;
+	unsigned dlim = 0, win, uniq = 0, tex = 0, filt_set = 0;
+	int hw_lr = 0, sw_lr = 0;
 	unsigned scale = 32;              /* HDMI 色階上限（視差） */
 	int use_hw = 1, use_hdmi = 0, use_lr = 0, use_agg = 0, use_edge = 0, opt, sfd = -1, ret = 1;
+	int sw_rect = 0, verify = 0, hw_rect = 0, need_img;
+	struct rect_hw rh_ = { .mfd = -1 };
+	size_t off_raw = 0;
+	double s_rect = 0;
+	unsigned long v_diff = 0, v_pairs = 0;
 	uint8_t *dl = NULL, *dr = NULL, *dc = NULL, *fl = NULL;	/* -C 用的一般記憶體緩衝區 */
 	double s_lr = 0;
 	struct hdmi hd = { .fd = -1 };
@@ -487,7 +634,7 @@ int main(int argc, char **argv)
 	double s_dt = 0, s_conv = 0, s_hw = 0, s_cyc = 0, s_inl = 0, s_med = 0, dest;
 	unsigned long n_med = 0, drop_sec = 0, skip_sec = 0;
 
-	while ((opt = getopt(argc, argv, "l:r:w:h:f:n:m:F:B:c:o:s:NL:HCET:AS:D:")) != -1) {
+	while ((opt = getopt(argc, argv, "l:r:w:h:f:n:m:F:B:c:o:s:NL:HCET:AS:D:RVU:X:QG:")) != -1) {
 		switch (opt) {
 		case 'l': L.dev = optarg; break;
 		case 'r': R.dev = optarg; break;
@@ -515,6 +662,12 @@ int main(int argc, char **argv)
 		case 'A': use_agg = 1; break;
 		case 'D': dlim = strtoul(optarg, NULL, 0); break;
 		case 'S': scale = strtoul(optarg, NULL, 0); break;
+		case 'R': sw_rect = 1; break;
+		case 'V': verify = 1; break;
+		case 'U': uniq = strtoul(optarg, NULL, 0); break;
+		case 'X': tex = strtoul(optarg, NULL, 0); break;
+		case 'Q': sw_lr = 1; break;
+		case 'G': align_n = strtoul(optarg, NULL, 0); break;
 		default: usage(); return 1;
 		}
 	}
@@ -555,7 +708,9 @@ int main(int argc, char **argv)
 
 	L.gray = malloc((size_t)w * h);
 	R.gray = malloc((size_t)w * h);
-	if (!L.gray || !R.gray)
+	L.vgray = malloc((size_t)w * h);
+	R.vgray = malloc((size_t)w * h);
+	if (!L.gray || !R.gray || !L.vgray || !R.vgray)
 		goto out;
 
 	if (rect) {
@@ -587,6 +742,21 @@ int main(int argc, char **argv)
 		if (stereo_set_agg(sfd, use_agg, dlim, w, &win) < 0)
 			goto out;
 		printf("stereo_ip: D %u, cost aggregation %ux%u, search limit %u (0 = none)\n", info.dmax, win, win, dlim);
+		/* -C：bitstream 支援時由 stereo_ip 做左右一致性檢查（FILT.LR，寬度 >= 192），每對只跑一次 */
+		if (use_lr && !sw_lr && w >= 192 && stereo_set_filt_lr(uniq, tex, 1) == 0) {
+			hw_lr = 1;
+			filt_set = 1;
+		} else if (uniq || tex) {
+			if (stereo_set_filt(uniq, tex) < 0)
+				goto out;
+			filt_set = 1;
+		} else {
+			stereo_set_filt(0, 0);    /* 不含此功能的 bitstream 讀回 0，同樣成立 */
+		}
+		if (uniq || tex)
+			printf("stereo_ip: uniqueness %u/64, texture threshold %u\n", uniq, tex);
+		if (use_lr)
+			printf("left-right check: %s\n", hw_lr ? "FPGA (one run per pair)" : "ARM (stereo_ip runs twice per pair)");
 		dma = mmap(NULL, (size_t)info.buf_size * STEREO_NUM_BUF, PROT_READ | PROT_WRITE,
 			   MAP_SHARED, sfd, 0);
 		if (dma == MAP_FAILED) {
@@ -594,6 +764,44 @@ int main(int argc, char **argv)
 			perror("mmap " DEV_STEREO);
 			goto out;
 		}
+		/*
+		 * FPGA 校正：每塊 DMA 緩衝區 = [校正後影像（stereo_ip 的 SRC）| 未校正灰階 | 查表]，各段 4 KB 對齊
+		 */
+		if (rect && !sw_rect) {
+			size_t npx = (size_t)w * h, al = (npx + 4095) & ~(size_t)4095;
+			size_t mapb = rect_map_words(w, h) * sizeof(uint64_t);
+			int r = rect_hw_open(&rh_);
+
+			if (r < 0)
+				goto out;
+			if (r > 0)
+				printf("rectification: ARM (bitstream has no rectification unit)\n");
+			else if (!L.hwmap || !R.hwmap)
+				printf("rectification: ARM (FPGA needs an SRM2 map)\n");
+			else if (w > rh_.max_w || w % 8)
+				printf("rectification: ARM (FPGA needs width <= %u and a multiple of 8)\n", rh_.max_w);
+			else if (L.span > rh_.k || R.span > rh_.k)
+				printf("rectification: ARM (map needs %u / %u source rows, FPGA holds %u)\n",
+				       L.span, R.span, rh_.k);
+			else if (2 * al + mapb > info.buf_size)
+				printf("rectification: ARM (map does not fit the %u-byte DMA buffer)\n", info.buf_size);
+			else {
+				off_raw = al;
+				memcpy(dma + 2 * al, L.hwmap, mapb);
+				memcpy(dma + info.buf_size + 2 * al, R.hwmap, mapb);
+				rect_hw_addr(&rh_, info.phys[0] + al, info.phys[1] + al,
+					     info.phys[0] + 2 * al, info.phys[1] + 2 * al);
+				hw_rect = 1;
+				printf("rectification: FPGA (source rows needed %u / %u of %u)%s\n",
+				       L.span, R.span, rh_.k, verify ? ", checked against the ARM every pair" : "");
+			}
+			if (!hw_rect)
+				rect_hw_close(&rh_);
+		}
+	}
+	if (verify && !hw_rect) {
+		fprintf(stderr, "-V needs FPGA rectification\n");
+		goto out;
 	}
 	if (use_lr) {
 		size_t npx = (size_t)w * h;
@@ -630,8 +838,33 @@ int main(int argc, char **argv)
 	if (outdir)
 		mkdir(outdir, 0755);
 
+	need_img = use_hdmi || net_dst || outdir || verify;
 	if (cam_start(&L.cam) < 0 || cam_start(&R.cam) < 0)
 		goto out;
+	if (align_n) {
+		if (!rect || !R.srm) {
+			fprintf(stderr, "-G needs -m rect.bin\n");
+			goto out;
+		}
+		aligned = auto_align(&L, &R, w, h, DMAX - 1, align_n, rect, &al_before, &al_after, &al_zoom);
+		if (aligned < 0)
+			goto out;
+		if (al_zoom > 1) {
+			fpx *= al_zoom;
+			printf("auto-align: f = %.1f px, Z = %.4f / d m\n", fpx, fpx * base);
+		}
+		if (hw_rect) {
+			size_t al = off_raw, mapb = rect_map_words(w, h) * sizeof(uint64_t);
+
+			if (L.span > rh_.k || R.span > rh_.k) {
+				fprintf(stderr, "auto-align: corrected map needs %u / %u source rows, FPGA holds %u\n",
+					L.span, R.span, rh_.k);
+				goto out;
+			}
+			memcpy(dma + 2 * al, L.hwmap, mapb);
+			memcpy(dma + info.buf_size + 2 * al, R.hwmap, mapb);
+		}
+	}
 
 	t_sec = now_us();
 	while (!stop && (!npairs || n < npairs)) {
@@ -659,15 +892,15 @@ int main(int argc, char **argv)
 		t0 = now_us();
 		{
 			/* Zynq 有兩顆 Cortex-A9：右圖交給另一條 thread，同時做左圖 */
-			struct gray_job jr = { &R, w, h };
+			struct gray_job jl = { &L, hw_rect, verify, w, h }, jr = { &R, hw_rect, verify, w, h };
 			pthread_t th;
 			int threaded = pthread_create(&th, NULL, gray_thread, &jr) == 0;
 
-			to_gray(&L, w, h);
+			gray_job_run(&jl);
 			if (threaded)
 				pthread_join(th, NULL);
 			else
-				to_gray(&R, w, h);
+				gray_job_run(&jr);
 		}
 		if (!n)
 			t_first = L.f.t_us;
@@ -682,9 +915,11 @@ int main(int argc, char **argv)
 			struct stereo_run run;
 			size_t npx = (size_t)w * h;
 
-			/* DMA 緩衝區不經 cache，整塊 memcpy 比逐 byte 寫快 */
-			memcpy(dma, L.gray, npx);
-			memcpy(dma + info.buf_size, R.gray, npx);
+			/* DMA 緩衝區不經 cache，整塊 memcpy 比逐 byte 寫快；FPGA 校正時寫到未校正灰階那一段 */
+			memcpy(dma + off_raw, L.gray, npx);
+			memcpy(dma + info.buf_size + off_raw, R.gray, npx);
+			if (hw_rect)
+				rect_hw_mode(&rh_, STEREO_RECT_EN);
 			memset(&run, 0, sizeof(run));
 			run.width = w;
 			run.height = h;
@@ -694,7 +929,38 @@ int main(int argc, char **argv)
 				goto out;
 			}
 			D = dma + 2 * (size_t)info.buf_size;
-			if (use_lr) {
+			if (hw_rect) {
+				/* 校正後影像在 SRC_L、SRC_R；顯示、傳送、存檔、比對才需要讀回（MIRROR 那次會蓋掉） */
+				s_rect += rect_hw_cycles(&rh_);
+				if (need_img) {
+					memcpy(L.gray, dma, npx);
+					memcpy(R.gray, dma + info.buf_size, npx);
+				}
+				if (verify) {
+					v_diff += count_diff(L.gray, L.vgray, npx) + count_diff(R.gray, R.vgray, npx);
+					v_pairs++;
+				}
+			}
+			if (hw_lr) {
+				/* stereo_ip 已做完左右一致性檢查：D 就是檢查後的視差 */
+				memcpy(dc, D, npx);
+				s_lr += valid_ratio(dc, w, h);
+				D = dc;
+			} else if (use_lr && hw_rect) {
+				/* 第二次：FPGA 直接輸出翻轉後的右圖當左、翻轉後的左圖當右 */
+				memcpy(dl, D, npx);
+				rect_hw_mode(&rh_, STEREO_RECT_EN | STEREO_RECT_MIRROR);
+				memset(&run, 0, sizeof(run));
+				run.width = w;
+				run.height = h;
+				if (ioctl(sfd, STEREO_IOC_RUN, &run) < 0 || run.int_status != STEREO_INT_DONE) {
+					fprintf(stderr, "STEREO_IOC_RUN (right) failed\n");
+					goto out;
+				}
+				memcpy(dr, D, npx);
+				s_lr += lr_check(dl, dr, dc, w, h);
+				D = dl;
+			} else if (use_lr) {
 				/* 第二次：翻轉後的右圖當左、翻轉後的左圖當右 */
 				memcpy(dl, D, npx);
 				flip_rows(R.gray, fl, w, h);
@@ -741,6 +1007,9 @@ int main(int argc, char **argv)
 						.roi_w = rw, .roi_h = rh, .d_px = dest, .inlier = inl,
 						.z_m = (dest > 0 && fpx > 0 && base > 0) ? fpx * base / dest : 0,
 						.fps = cur_fps, .hw_ms = cur_hw, .lr_keep = cur_lr,
+						.hw_lr = hw_lr, .fb_m = fpx * base,
+						.align = align_n ? (aligned ? 1 : -1) : 0, .align_px = al_before,
+						.align_res = al_after, .align_zoom = al_zoom,
 					};
 
 					show_post(&show, &v);
@@ -777,11 +1046,16 @@ int main(int argc, char **argv)
 			if (use_hw) {
 				printf("  hw %.2f ms (%.0f clk)  ROI inlier %3.0f%%", s_hw / n_sec / 1e3,
 				       s_cyc / n_sec, n_med ? 100 * s_inl / n_med : 0.0);
+				if (hw_rect) {
+					printf("  rect %.2f ms", info.aclk_hz ? s_rect / n_sec / info.aclk_hz * 1e3 : 0.0);
+					if (verify)
+						printf(" (ARM diff %lu px in %lu pairs)", v_diff, v_pairs);
+				}
 				cur_fps = n_sec / sec;
 				cur_hw = s_hw / n_sec / 1e3;
 				if (use_lr) {
 					cur_lr = s_lr / n_sec;
-					printf("  LR keep %3.0f%%", 100 * cur_lr);
+					printf(hw_lr ? "  valid %3.0f%%" : "  LR keep %3.0f%%", 100 * cur_lr);
 				}
 				if (use_hdmi) {
 					unsigned long k;
@@ -813,7 +1087,7 @@ int main(int argc, char **argv)
 			fflush(stdout);
 			t_sec = t1;
 			n_sec = n_med = 0;
-			s_dt = s_conv = s_hw = s_cyc = s_inl = s_med = s_lr = 0;
+			s_dt = s_conv = s_hw = s_cyc = s_inl = s_med = s_lr = s_rect = 0;
 			drop_sec = drop;
 			skip_sec = skip;
 		}
@@ -832,14 +1106,25 @@ out:
 	net_view_close(&nv);
 	cam_close(&L.cam);
 	cam_close(&R.cam);
+	if (verify && v_pairs)
+		printf("FPGA vs ARM rectification: %lu differing pixels in %lu pairs\n", v_diff, v_pairs);
+	rect_hw_close(&rh_);
+	if (filt_set)
+		stereo_set_filt(0, 0);            /* 其他程式（stereo_app）預期不檢查 */
 	if (dma)
 		munmap(dma, (size_t)info.buf_size * STEREO_NUM_BUF);
 	if (sfd >= 0)
 		close(sfd);
 	free(L.gray);
 	free(R.gray);
+	free(L.vgray);
+	free(R.vgray);
+	free(L.hwmap);
+	free(R.hwmap);
 	free(L.map);
 	free(R.map);
+	free(L.srm);
+	free(R.srm);
 	free(dl);
 	free(dr);
 	free(dc);
