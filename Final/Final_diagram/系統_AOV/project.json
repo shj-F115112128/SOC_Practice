@@ -8,7 +8,7 @@
       "id": "stereo-system",
       "title": "雙眼立體視覺深度估測系統",
       "defaultLevel": "SYS",
-      "description": "320 × 240、左右一致性檢查、9 × 9 聚合、顯示處理。1 tick = 0.1 ms，L 為板子實測 450 對的平均值；II = 333 tick（30 fps）。"
+      "description": "320 × 240、FPGA 校正、9 × 9 聚合、可信度與左右一致性檢查（開機自動啟動設定）。1 tick = 0.1 ms，L 為板子實測；II = 333 tick（30 fps）。"
     },
     "parameters": {},
     "clockDomains": [
@@ -40,8 +40,28 @@
         ]
       },
       {
+        "id": "ul",
+        "name": "未校正左圖（灰階，DMA 緩衝區）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
+        "id": "ur",
+        "name": "未校正右圖（灰階，DMA 緩衝區）",
+        "type": "unsigned",
+        "width": 8,
+        "shape": [
+          240,
+          320
+        ]
+      },
+      {
         "id": "gl",
-        "name": "校正後左圖（灰階）",
+        "name": "校正後左圖（SRC_L）",
         "type": "unsigned",
         "width": 8,
         "shape": [
@@ -51,27 +71,7 @@
       },
       {
         "id": "gr",
-        "name": "校正後右圖（灰階）",
-        "type": "unsigned",
-        "width": 8,
-        "shape": [
-          240,
-          320
-        ]
-      },
-      {
-        "id": "dl",
-        "name": "以左圖為基準的視差",
-        "type": "unsigned",
-        "width": 8,
-        "shape": [
-          240,
-          320
-        ]
-      },
-      {
-        "id": "dr",
-        "name": "以右圖為基準的視差",
+        "name": "校正後右圖（SRC_R）",
         "type": "unsigned",
         "width": 8,
         "shape": [
@@ -81,7 +81,7 @@
       },
       {
         "id": "dc",
-        "name": "通過左右一致性檢查的視差（0 = 無效）",
+        "name": "通過可信度與左右一致性檢查的視差（0 = 無效）",
         "type": "unsigned",
         "width": 8,
         "shape": [
@@ -97,13 +97,13 @@
         "shape": []
       },
       {
-        "id": "ds",
-        "name": "處理後視差（時間濾波、補洞、邊緣修正）",
+        "id": "cp",
+        "name": "讀回的左右影像與視差（顯示用複本）",
         "type": "unsigned",
         "width": 8,
         "shape": [
           240,
-          320
+          960
         ]
       },
       {
