@@ -14,6 +14,8 @@ python -I ..\model\stereo_golden.py stream tsukuba vectors 128 40x24 || goto :er
 python -I ..\model\stereo_golden.py stream tsukuba vectors 128 || goto :err
 python -I ..\model\stereo_golden.py stream teddy vectors 128 || goto :err
 python -I ..\model\stereo_golden.py stream teddy vectors 128 --aggr --dlim 63 || goto :err
+python -I ..\model\stereo_golden.py stream teddy vectors 128 --aggr --dlim 63 --uniq 8 --tex 40 || goto :err
+python -I ..\model\stereo_golden.py stream teddy vectors 128 --aggr --uniq 8 --tex 40 --lr || goto :err
 python -I ..\model\stereo_golden.py memimg tsukuba vectors 0x10000 0x40000 40x24 || goto :err
 python -I ..\model\stereo_golden.py memimg tsukuba vectors 0x10000 0x40000 || goto :err
 python -I ..\model\stereo_golden.py memimg teddy vectors 0x10000 0x40000 || goto :err
@@ -30,11 +32,20 @@ call xelab tb_stereo_ip -generic_top "MEM_FILE=vectors/teddy_mem.txt" -generic_t
 call xelab tb_stereo_ip -generic_top "MEM_FILE=vectors/teddy_mem.txt" -generic_top "EXP_FILE=vectors/teddy_d128_aggr_lim63_exp.txt" ^
   -generic_top "W=450" -generic_top "H=375" -generic_top "GAP_PCT=20" -generic_top "WGAP_PCT=20" -generic_top "AGGR=true" -generic_top "DLIM=63" -s ip_teddy_aggr >nul || goto :err
 
+call xelab tb_stereo_ip -generic_top "MEM_FILE=vectors/teddy_mem.txt" -generic_top "EXP_FILE=vectors/teddy_d128_aggr_lim63_u8_t40_exp.txt" ^
+  -generic_top "W=450" -generic_top "H=375" -generic_top "GAP_PCT=20" -generic_top "WGAP_PCT=20" -generic_top "AGGR=true" -generic_top "DLIM=63" ^
+  -generic_top "UNIQ=8" -generic_top "TEX=40" -s ip_teddy_filt >nul || goto :err
+call xelab tb_stereo_ip -generic_top "MEM_FILE=vectors/teddy_mem.txt" -generic_top "EXP_FILE=vectors/teddy_d128_aggr_u8_t40_lr_exp.txt" ^
+  -generic_top "W=450" -generic_top "H=375" -generic_top "GAP_PCT=20" -generic_top "WGAP_PCT=20" -generic_top "AGGR=true" ^
+  -generic_top "UNIQ=8" -generic_top "TEX=40" -generic_top "LR=true" -s ip_teddy_lr >nul || goto :err
+
 call xsim ip_small -R
 if "%1"=="small" goto :eof
 call xsim ip_tsukuba -R
 call xsim ip_teddy -R
 call xsim ip_teddy_aggr -R
+call xsim ip_teddy_filt -R
+call xsim ip_teddy_lr -R
 goto :eof
 
 :err

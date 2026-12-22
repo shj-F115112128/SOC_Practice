@@ -20,7 +20,7 @@ architecture sim of tb_stereo_regs is
   signal clk : std_logic := '0';
   signal rst : std_logic := '1';
 
-  signal awaddr, araddr : std_logic_vector(5 downto 0) := (others => '0');
+  signal awaddr, araddr : std_logic_vector(6 downto 0) := (others => '0');
   signal awvalid, wvalid, bready, arvalid, rready : std_logic := '0';
   signal awready, wready, bvalid, arready, rvalid : std_logic;
   signal wdata  : std_logic_vector(31 downto 0) := (others => '0');
@@ -39,6 +39,11 @@ architecture sim of tb_stereo_regs is
   signal start_bad : boolean := false;     -- start 連續 2 clk 或忙碌中出現
   signal aggr_s : std_logic;
   signal dlim_s : unsigned(6 downto 0);
+  signal uniq_s : unsigned(5 downto 0);
+  signal tex_s  : unsigned(11 downto 0);
+  signal lr_s   : std_logic;
+  signal rect_s, mir_s : std_logic;
+  signal raw_l_s, raw_r_s, map_l_s, map_r_s : unsigned(31 downto 0);
 begin
   clk <= not clk after T / 2;
 
@@ -47,8 +52,9 @@ begin
     port map (clk, rst,
               awaddr, awvalid, awready, wdata, wstrb, wvalid, wready, bresp, bvalid, bready,
               araddr, arvalid, arready, rdata, rresp, rvalid, rready,
-              start, src_l, src_r, dst, width, height, aggr_s, dlim_s,
-              busy, done, sync_err, axi_err, p_cyc, p_rdb, p_wrb, p_inw, p_blk, irq);
+              start, src_l, src_r, dst, width, height, aggr_s, dlim_s, uniq_s, tex_s, lr_s,
+              rect_s, mir_s, raw_l_s, raw_r_s, map_l_s, map_r_s,
+              busy, done, sync_err, axi_err, p_cyc, p_rdb, p_wrb, p_inw, p_blk, p_cyc, irq);
 
   -- IP 端模型：只負責 busy / done
   ipm : process
@@ -116,7 +122,7 @@ begin
       variable aw_ok, w_ok : boolean := false;
       variable k : natural := 0;
     begin
-      awaddr <= std_logic_vector(to_unsigned(a, 6));
+      awaddr <= std_logic_vector(to_unsigned(a, 7));
       wdata  <= d;
       wstrb  <= s;
       if mode /= 2 then wvalid <= '1'; end if;
@@ -150,7 +156,7 @@ begin
       variable seen  : boolean := false;
       variable k     : natural := 0;
     begin
-      araddr  <= std_logic_vector(to_unsigned(a, 6));
+      araddr  <= std_logic_vector(to_unsigned(a, 7));
       arvalid <= '1';
       loop
         tick;
@@ -210,6 +216,18 @@ begin
     wr(16#1C#, x"000001C2");
     wr(16#3C#, x"2F000000", s => "1000"); rd(16#3C#, v); check("AGG WSTRB DLIM only", v, x"2F910200");
     wr(16#3C#, x"00000000");             rd(16#3C#, v); check("AGG off", v, x"00900200");
+
+    -- FILT：bit 5:0 UNIQ、bit 27:16 TEX 可寫，其他位元讀回 0
+    rd(16#58#, v);                       check("FILT reset value", v, x"00000000");
+    wr(16#58#, x"FFFFFFFF");             rd(16#58#, v); check("FILT write all", v, x"8FFF003F");
+    check("filt ports", lr_s & std_logic_vector(uniq_s) & std_logic_vector(tex_s), "1111111" & x"FFF");
+    wr(16#1C#, x"0000007F");  wr(16#00#, x"00000001");                       -- WIDTH = 127 < LR_MIN_W (192)
+    rd(16#04#, v);                       check("LR width limit (CFG_ERR)", v, x"00000010");
+    wr(16#08#, x"00000002");                                                 -- 清除 ERR 中斷
+    wr(16#1C#, x"000001C2");
+    wr(16#58#, x"01230008", s => "0001"); rd(16#58#, v); check("FILT WSTRB UNIQ only", v, x"8FFF0008");
+    wr(16#58#, x"01230008", s => "1100"); rd(16#58#, v); check("FILT WSTRB TEX only", v, x"01230008");
+    wr(16#58#, x"00000000");             rd(16#58#, v); check("FILT off", v, x"00000000");
 
     -- 唯讀暫存器
     wr(16#24#, x"FFFFFFFF");             rd(16#24#, v); check("PARAM after write", v, x"05000080");

@@ -32,10 +32,14 @@ from PIL import Image
 DATA = Path(__file__).resolve().parent.parent / "data"
 INVALID_COST = 31
 DLIM = 0                                       # 搜尋上限（--dlim），0 = 不限制
+UNIQ = 0                                       # 唯一性檢查（--uniq U）：(min2 - min) * 64 < min * U 時視差設為 0；0 = 關閉
+TEX = 0                                        # 低紋理門檻（--tex T）：min2 - min < T 時視差設為 0；0 = 關閉
+LR = False                                     # 左右一致性檢查（--lr）：同一份 cost 求右圖視差，|DR(x - d) - d| > 1 時設為 0
 
 
 def file_tag(aggr):
-    return ("_aggr" if aggr else "") + (f"_lim{DLIM}" if DLIM else "")
+    return (("_aggr" if aggr else "") + (f"_lim{DLIM}" if DLIM else "")
+            + (f"_u{UNIQ}" if UNIQ else "") + (f"_t{TEX}" if TEX else "") + ("_lr" if LR else ""))
 
 # 場景：左圖、右圖、ground truth、ground truth 縮放倍數、視差範圍 D
 SCENES = {
@@ -113,6 +117,42 @@ def wta(cost):
     return np.argmin(cost, axis=0).astype(np.uint8)
 
 
+def second_min(cost, disp, ones=4095):
+    """|d - disp| >= 2 的 cost 中的最小值（排除最佳值與左右相鄰兩個）；沒有時為 ones（硬體 cost 全 1）"""
+    d = np.arange(cost.shape[0]).reshape((-1,) + (1,) * (cost.ndim - 1))
+    far = np.abs(d - disp.astype(np.int64)) >= 2
+    return np.where(far, cost, ones).min(axis=0)
+
+
+def reject(cost, disp, uniq, tex):
+    """唯一性檢查與低紋理門檻：回傳要設為 0（無效）的位置"""
+    c1 = np.take_along_axis(cost, disp[None].astype(np.int64), axis=0)[0].astype(np.int64)
+    gap = second_min(cost, disp).astype(np.int64) - c1
+    return (gap * 64 < c1 * uniq) | (gap < tex)
+
+
+def right_disp(cost):
+    """右圖視差 DR(xr) = argmin_d C(xr + d, d)，只取內部左像素 2 <= xr + d <= W - 3；同分取小 d（只有內部 xr 有意義）"""
+    d, h, w = cost.shape
+    big = np.iinfo(np.int64).max
+    diag = np.full((d, h, w), big, dtype=np.int64)
+    for k in range(d):
+        if w - 2 - k > 0:
+            diag[k, :, :w - 2 - k] = cost[k, :, k:w - 2]
+    return np.argmin(diag, axis=0)
+
+
+def lr_check(disp, dr):
+    """d = 0、xr = x - d < 2 或 |DR(xr) - d| > 1 時設為 0"""
+    h, w = disp.shape
+    x = np.arange(w)[None, :].repeat(h, 0)
+    xr = x - disp.astype(np.int64)
+    ok = (disp > 0) & (xr >= 2)
+    drv = np.take_along_axis(dr, np.clip(xr, 0, w - 1), axis=1)
+    ok &= np.abs(drv - disp.astype(np.int64)) <= 1
+    return np.where(ok, disp, 0).astype(np.uint8)
+
+
 def disparity(left, right, dmax, aggr=False, dlim=None):
     cl, cr = census(left), census(right)
     cost = cost_volume(cl, cr, dmax)
@@ -122,6 +162,10 @@ def disparity(left, right, dmax, aggr=False, dlim=None):
     if aggr:
         cost = aggregate(cost)
     disp = wta(cost)
+    if UNIQ or TEX:
+        disp[reject(cost, disp, UNIQ, TEX)] = 0
+    if LR:
+        disp = lr_check(disp, right_disp(cost))
     h, w = left.shape
     valid = np.zeros((h, w), dtype=bool)
     valid[2:h - 2, 2:w - 2] = True
@@ -211,7 +255,9 @@ def cmd_vectors(outdir, n=2000, seed=1):
                     y, x = rng.integers(2, h - 2), rng.integers(2, w - 2)
                     v = cost[:, y, x]
                 v = np.asarray(v, dtype=np.int64)
-                f.write(" ".join(str(int(c)) for c in v) + f" {int(np.argmin(v))}\n")
+                i1 = int(np.argmin(v))
+                m2 = int(second_min(v, np.int64(i1), ones=31))
+                f.write(" ".join(str(int(c)) for c in v) + f" {i1} {m2}\n")
     print(f"vectors → {out}")
 
 
@@ -292,6 +338,17 @@ if __name__ == "__main__":
     if "--dlim" in sys.argv:
         k = sys.argv.index("--dlim")
         DLIM = int(sys.argv[k + 1])
+        del sys.argv[k:k + 2]
+    if "--uniq" in sys.argv:
+        k = sys.argv.index("--uniq")
+        UNIQ = int(sys.argv[k + 1])
+        del sys.argv[k:k + 2]
+    if "--lr" in sys.argv:
+        LR = True
+        sys.argv.remove("--lr")
+    if "--tex" in sys.argv:
+        k = sys.argv.index("--tex")
+        TEX = int(sys.argv[k + 1])
         del sys.argv[k:k + 2]
     if len(sys.argv) < 3:
         sys.exit(__doc__)

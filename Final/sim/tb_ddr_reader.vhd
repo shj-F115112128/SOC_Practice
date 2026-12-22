@@ -49,7 +49,7 @@ begin
 
   dut : entity work.ddr_reader
     generic map (BANK => BANK)
-    port map (clk, rst, start, to_unsigned(BASE0, 32), to_unsigned(BASE1, 32), to_unsigned(N, 20), rd_done,
+    port map (clk, rst, start, to_unsigned(BASE0, 32), to_unsigned(BASE1, 32), to_unsigned(N, 20), to_unsigned(N, 20), rd_done,
               pp_free, pp_valid, pp_last, pp_data, n_bursts,
               araddr, arlen, arsize, arburst, arvalid, arready, rdata, rresp, rlast, rvalid, rready);
 

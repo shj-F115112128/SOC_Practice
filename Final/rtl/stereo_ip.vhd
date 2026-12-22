@@ -13,6 +13,13 @@
 --     OUT_BLOCKED 運算核心有輸出但 pack 不收（輸出 PingPong 滿）的 clk 數
 --     RD_BURSTS、WR_BURSTS 由 ddr_reader、ddr_writer 計數
 --   AXI_ERR：RRESP 或 BRESP 不是 OKAY（黏住，start 時清除）
+--   校正（RECT.EN = 1）：START 後分三個階段，共用 ddr_reader、三顆 PingPong 與 ddr_writer，前一階段的最後一個
+--     B 回應之後才開始下一階段：
+--     P_RL  rect_unit 讀未校正左圖（PingPong L）與左圖查表（PingPong R），校正後寫到 SRC_L
+--     P_RR  同上，右圖 → SRC_R
+--     P_ST  原本的立體匹配：讀 SRC_L、SRC_R，視差寫到 DST
+--     RECT.MIRROR = 1（左右一致性檢查的第二次）：P_RL 改用右圖與右圖查表、P_RR 改用左圖與左圖查表，且每列左右翻轉
+--     RECT_CYCLES = START 到開始 P_ST 的 clk 數；RD_BURSTS、WR_BURSTS 只算 P_ST
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -22,13 +29,15 @@ entity stereo_ip is
     D     : positive := 128;    -- 視差數
     MAX_W : positive := 1280;   -- 最大寬度
     AGG_W : positive := 512;    -- 代價聚合的最大寬度（2 的次方）
-    BANK  : positive := 32      -- PingPong bank = AXI burst 長度（word）
+    BANK  : positive := 32;     -- PingPong bank = AXI burst 長度（word）
+    RECT_W : positive := 640;   -- 校正的最大寬度（8 的倍數）
+    RECT_K : positive := 64     -- 校正的原圖列快取列數
   );
   port (
     aclk          : in  std_logic;
     aresetn       : in  std_logic;
     -- AXI4-Lite Slave（控制）
-    s_axi_awaddr  : in  std_logic_vector(5 downto 0);
+    s_axi_awaddr  : in  std_logic_vector(6 downto 0);
     s_axi_awvalid : in  std_logic;
     s_axi_awready : out std_logic;
     s_axi_wdata   : in  std_logic_vector(31 downto 0);
@@ -38,7 +47,7 @@ entity stereo_ip is
     s_axi_bresp   : out std_logic_vector(1 downto 0);
     s_axi_bvalid  : out std_logic;
     s_axi_bready  : in  std_logic;
-    s_axi_araddr  : in  std_logic_vector(5 downto 0);
+    s_axi_araddr  : in  std_logic_vector(6 downto 0);
     s_axi_arvalid : in  std_logic;
     s_axi_arready : out std_logic;
     s_axi_rdata   : out std_logic_vector(31 downto 0);
@@ -102,6 +111,9 @@ architecture rtl of stereo_ip is
   signal width, height   : unsigned(10 downto 0);
   signal aggr            : std_logic;
   signal dlim            : unsigned(6 downto 0);
+  signal uniq            : unsigned(5 downto 0);
+  signal tex             : unsigned(11 downto 0);
+  signal lr              : std_logic;
   signal busy_r, busy    : std_logic := '0';
   signal done            : std_logic;
   signal sync_err        : std_logic;
@@ -152,7 +164,27 @@ architecture rtl of stereo_ip is
   signal wr_bursts : unsigned(31 downto 0);
 
   -- PPA
-  signal c_cycles, c_in_wait, c_out_blk : unsigned(31 downto 0) := (others => '0');
+  signal c_cycles, c_in_wait, c_out_blk, c_rect : unsigned(31 downto 0) := (others => '0');
+
+  -- 校正階段
+  type phase_t is (P_ST, P_RL, P_RR);
+  signal phase      : phase_t := P_ST;
+  signal rect_en, rect_mirror : std_logic;
+  signal raw_l, raw_r, map_l, map_r : unsigned(31 downto 0);
+  signal mir_r      : std_logic := '0';     -- start 時鎖定 RECT.MIRROR
+  signal ph_go, st_go : std_logic := '0';   -- 開始 P_RL / P_RR、開始 P_ST（1 clk）
+  signal p_start    : std_logic;            -- 任一階段開始：清 PingPong、啟動讀取端與寫入端
+  signal s_start    : std_logic;            -- 立體匹配開始
+  signal use_right  : boolean;              -- 本校正階段讀右圖
+  signal mapw_c     : unsigned(19 downto 0) := (others => '0');   -- 查表 word 數 = H × (W / 2 + 1)
+  signal rd_base0, rd_base1, wr_base : unsigned(31 downto 0);
+  signal rd_n1      : unsigned(19 downto 0);
+  signal l_pop, r_pop : std_logic;
+  signal raw_pop, map_pop : std_logic;
+  signal rc_valid, rc_last : std_logic;
+  signal rc_data    : std_logic_vector(63 downto 0);
+  signal ppo_wv, ppo_wl : std_logic;
+  signal ppo_wd     : std_logic_vector(63 downto 0);
 begin
   process (aclk)
   begin
@@ -163,7 +195,7 @@ begin
 
   ---------------------------------------------------------------- 控制 / 狀態暫存器
   regs : entity work.stereo_regs
-    generic map (D => D, MAX_W => MAX_W, AGG_W => AGG_W)
+    generic map (D => D, MAX_W => MAX_W, AGG_W => AGG_W, RECT_W => RECT_W, RECT_K => RECT_K)
     port map (
       clk => aclk, rst => rst,
       s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid, s_axi_awready => s_axi_awready,
@@ -173,13 +205,45 @@ begin
       s_axi_arready => s_axi_arready, s_axi_rdata => s_axi_rdata, s_axi_rresp => s_axi_rresp,
       s_axi_rvalid => s_axi_rvalid, s_axi_rready => s_axi_rready,
       start => start, src_l => src_l, src_r => src_r, dst => dst, width => width, height => height,
-      aggr => aggr, dlim => dlim, busy => busy, done => done, sync_err => sync_err, axi_err => axi_err,
+      aggr => aggr, dlim => dlim, uniq => uniq, tex => tex, lr => lr, rect_en => rect_en, rect_mirror => rect_mirror,
+      raw_l => raw_l, raw_r => raw_r, map_l => map_l, map_r => map_r, busy => busy, done => done, sync_err => sync_err, axi_err => axi_err,
       ppa_cycles => c_cycles, ppa_rd_bursts => rd_bursts, ppa_wr_bursts => wr_bursts,
-      ppa_in_wait => c_in_wait, ppa_out_blk => c_out_blk,
+      ppa_in_wait => c_in_wait, ppa_out_blk => c_out_blk, ppa_rect => c_rect,
       irq => irq);
 
   busy   <= busy_r or start;     -- start 那一個 clk 也算忙碌
-  done   <= wr_done;
+  done   <= wr_done when phase = P_ST else '0';
+
+  ---------------------------------------------------------------- 階段控制
+  p_start <= (start and not rect_en) or ph_go or st_go;
+  s_start <= (start and not rect_en) or st_go;
+  use_right <= (phase = P_RR) xor (mir_r = '1');
+  rd_base0 <= src_l when phase = P_ST else raw_r when use_right else raw_l;
+  rd_base1 <= src_r when phase = P_ST else map_r when use_right else map_l;
+  rd_n1    <= nwords when phase = P_ST else mapw_c;
+  wr_base  <= dst when phase = P_ST else src_l when phase = P_RL else src_r;
+
+  process (aclk)
+  begin
+    if rising_edge(aclk) then
+      ph_go <= '0';
+      st_go <= '0';
+      mapw_c <= resize(height * (shift_right(width, 1) + 1), 20);
+      if rst = '1' then
+        phase <= P_ST;
+      elsif start = '1' and rect_en = '1' then
+        phase <= P_RL;
+        mir_r <= rect_mirror;
+        ph_go <= '1';
+      elsif wr_done = '1' and phase = P_RL then
+        phase <= P_RR;
+        ph_go <= '1';
+      elsif wr_done = '1' and phase = P_RR then
+        phase <= P_ST;
+        st_go <= '1';
+      end if;
+    end if;
+  end process;
   axi_err <= rd_err or wr_err;
 
   nwords <= resize(shift_right(npix_c + 7, 3), 20);
@@ -195,7 +259,7 @@ begin
         if start = '1' then
           busy_r <= '1';
           rd_err <= '0';
-        elsif wr_done = '1' then
+        elsif wr_done = '1' and phase = P_ST then
           busy_r <= '0';
         end if;
         if m_axi_rvalid = '1' and rready_i = '1' and m_axi_rresp /= "00" then
@@ -209,7 +273,8 @@ begin
   reader : entity work.ddr_reader
     generic map (BANK => BANK)
     port map (
-      clk => aclk, rst => rst, start => start, base0 => src_l, base1 => src_r, nwords => nwords,
+      clk => aclk, rst => rst, start => p_start, base0 => rd_base0, base1 => rd_base1, nwords => nwords,
+      nwords1 => rd_n1,
       rd_done => open, pp_free => pp_free, pp_valid => pp_wv, pp_last => pp_wl, pp_data => pp_wd,
       n_bursts => rd_bursts,
       m_araddr => m_axi_araddr, m_arlen => m_axi_arlen, m_arsize => m_axi_arsize, m_arburst => m_axi_arburst,
@@ -221,12 +286,23 @@ begin
 
   ppl : entity work.pingpong_buf
     generic map (BANK => BANK, WIDTH => 64)
-    port map (clk => aclk, clear => start, wr_free => pp_free(0), wr_valid => pp_wv(0), wr_data => pp_wd,
-              wr_last => pp_wl, rd_valid => l_valid, rd_data => l_data, rd_ready => u_pop, banks_full => open);
+    port map (clk => aclk, clear => p_start, wr_free => pp_free(0), wr_valid => pp_wv(0), wr_data => pp_wd,
+              wr_last => pp_wl, rd_valid => l_valid, rd_data => l_data, rd_ready => l_pop, banks_full => open);
   ppr : entity work.pingpong_buf
     generic map (BANK => BANK, WIDTH => 64)
-    port map (clk => aclk, clear => start, wr_free => pp_free(1), wr_valid => pp_wv(1), wr_data => pp_wd,
-              wr_last => pp_wl, rd_valid => r_valid, rd_data => r_data, rd_ready => u_pop, banks_full => open);
+    port map (clk => aclk, clear => p_start, wr_free => pp_free(1), wr_valid => pp_wv(1), wr_data => pp_wd,
+              wr_last => pp_wl, rd_valid => r_valid, rd_data => r_data, rd_ready => r_pop, banks_full => open);
+  l_pop <= u_pop when phase = P_ST else raw_pop;
+  r_pop <= u_pop when phase = P_ST else map_pop;
+
+  ---------------------------------------------------------------- 校正
+  rect : entity work.rect_unit
+    generic map (RW => RECT_W, K => RECT_K)
+    port map (
+      clk => aclk, rst => rst, start => ph_go, width => width, height => height, mirror => mir_r,
+      raw_valid => l_valid, raw_data => l_data, raw_pop => raw_pop,
+      map_valid => r_valid, map_data => r_data, map_pop => map_pop,
+      out_free => o_free, out_valid => rc_valid, out_data => rc_data, out_last => rc_last);
 
   ---------------------------------------------------------------- unpack：1 word → 8 對像素
   s_tvalid <= u_on and l_valid and r_valid;
@@ -242,7 +318,7 @@ begin
     if rising_edge(aclk) then
       if rst = '1' then
         u_on <= '0';
-      elsif start = '1' then
+      elsif s_start = '1' then
         u_on <= '1'; u_bi <= 0; u_first <= '1';
         u_rem  <= to_integer(npix_c) - 1;          -- start 時 width、height 已檢查 >= 5，npix_c > 0
         u_xrem <= to_integer(width) - 1;
@@ -260,7 +336,7 @@ begin
   core : entity work.stereo_core
     generic map (D => D, MAX_W => MAX_W, AGG_W => AGG_W)
     port map (
-      clk => aclk, rst => rst, start => start, width => width, height => height, aggr => aggr, dlim => dlim,
+      clk => aclk, rst => rst, start => s_start, width => width, height => height, aggr => aggr, dlim => dlim, uniq => uniq, tex => tex, lr => lr,
       busy => open, done => open, sync_err => sync_err,
       s_axis_tvalid => s_tvalid, s_axis_tready => s_tready, s_axis_tdata => s_tdata,
       s_axis_tuser => s_tuser, s_axis_tlast => s_tlast,
@@ -281,7 +357,7 @@ begin
     if rising_edge(aclk) then
       if rst = '1' then
         p_on <= '0';
-      elsif start = '1' then
+      elsif s_start = '1' then
         p_on <= '1'; p_bi <= 0; p_word <= (others => '0');
         p_rem <= to_integer(npix_c) - 1;
       elsif p_acc = '1' then
@@ -299,15 +375,19 @@ begin
 
   ppo : entity work.pingpong_buf
     generic map (BANK => BANK, WIDTH => 64)
-    port map (clk => aclk, clear => start, wr_free => o_free, wr_valid => p_wr,
-              wr_data => o_wd, wr_last => o_wl,
+    port map (clk => aclk, clear => p_start, wr_free => o_free, wr_valid => ppo_wv,
+              wr_data => ppo_wd, wr_last => ppo_wl,
               rd_valid => o_valid, rd_data => o_data, rd_ready => o_ready, banks_full => open);
+
+  ppo_wv <= p_wr when phase = P_ST else rc_valid;
+  ppo_wd <= o_wd when phase = P_ST else rc_data;
+  ppo_wl <= o_wl when phase = P_ST else rc_last;
 
   ---------------------------------------------------------------- DDR 寫入端
   writer : entity work.ddr_writer
     generic map (BANK => BANK)
     port map (
-      clk => aclk, rst => rst, start => start, base => dst, nbytes => nbytes,
+      clk => aclk, rst => rst, start => p_start, base => wr_base, nbytes => nbytes,
       wr_done => wr_done, wr_err => wr_err,
       src_valid => o_valid, src_data => o_data, src_ready => o_ready, n_bursts => wr_bursts,
       m_awaddr => m_axi_awaddr, m_awlen => m_axi_awlen, m_awsize => m_axi_awsize, m_awburst => m_axi_awburst,
@@ -323,7 +403,9 @@ begin
     if rising_edge(aclk) then
       if rst = '1' or start = '1' then
         c_cycles <= (others => '0'); c_in_wait <= (others => '0'); c_out_blk <= (others => '0');
+        c_rect <= (others => '0');
       else
+        if phase /= P_ST then c_rect <= c_rect + 1; end if;
         if busy_r = '1' then c_cycles <= c_cycles + 1; end if;
         if u_on = '1' and u_acc = '0' then c_in_wait <= c_in_wait + 1; end if;
         if m_tvalid = '1' and m_tready = '0' then c_out_blk <= c_out_blk + 1; end if;

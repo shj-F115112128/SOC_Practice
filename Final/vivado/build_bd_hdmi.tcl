@@ -23,7 +23,7 @@ add_files [list \
   [file join $rtl census5x5.vhd] [file join $rtl hamming24.vhd] [file join $rtl wta.vhd] \
   [file join $rtl line_buffer5.vhd] [file join $rtl cost_aggr9.vhd] [file join $rtl stereo_core.vhd] \
   [file join $rtl pingpong_buf.vhd] [file join $rtl ddr_reader.vhd] [file join $rtl ddr_writer.vhd] \
-  [file join $rtl stereo_regs.vhd] [file join $rtl stereo_ip.vhd]]
+  [file join $rtl stereo_regs.vhd] [file join $rtl rect_unit.vhd] [file join $rtl stereo_ip.vhd]]
 update_compile_order -fileset sources_1
 
 create_bd_design system

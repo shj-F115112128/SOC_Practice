@@ -18,7 +18,10 @@ entity tb_stereo_core is
     EXP_FILE : string   := "vectors/tsukuba_d16_exp.txt";
     STALL    : boolean  := true;
     AGGR     : boolean  := false;
-    DLIM     : natural  := 0
+    DLIM     : natural  := 0;
+    UNIQ     : natural  := 0;       -- 唯一性檢查（EXP_FILE 用 stream --uniq U 產生）
+    TEX      : natural  := 0;       -- 低紋理門檻（EXP_FILE 用 stream --tex T 產生）
+    LR       : boolean  := false    -- 左右一致性檢查（EXP_FILE 用 stream --lr 產生）
   );
 end entity;
 
@@ -43,6 +46,7 @@ architecture sim of tb_stereo_core is
   signal in_tdata  : std_logic_vector(15 downto 0);
   signal sync_err  : std_logic;
   signal aggr_s    : std_logic;
+  signal lr_s      : std_logic;
 
   signal n_pix     : natural := 0;
   signal hdr_ok    : boolean := false;
@@ -52,11 +56,12 @@ begin
 
   dut : entity work.stereo_core
     generic map (D => D, MAX_W => 1280)
-    port map (clk, rst, start, width, height, aggr_s, to_unsigned(DLIM, 7), busy, done, sync_err,
+    port map (clk, rst, start, width, height, aggr_s, to_unsigned(DLIM, 7), to_unsigned(UNIQ, 6), to_unsigned(TEX, 12), lr_s, busy, done, sync_err,
               in_valid, in_ready, in_tdata, in_tuser, in_tlast,
               out_valid, out_ready, out_disp, out_tuser, out_tlast);
   in_tdata <= in_r & in_l;
   aggr_s   <= '1' when AGGR else '0';
+  lr_s     <= '1' when LR else '0';
 
   -- 輸入端
   drive : process

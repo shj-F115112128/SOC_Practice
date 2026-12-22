@@ -17,6 +17,22 @@
 --   聚合中心比 cost 位置再晚 4 列 + 4 像素，輸入全部收完後內部再推進 4W + 4 個空位置（flush），
 --   這些位置的 census 中心落在第 H-2 列以後（邊界或影像外），cost 視為 0。
 --   每個結果都在某次接收（含 flush）後固定 clk 數產生，FIFO 空間檢查方式不變
+--
+--   視差可信度檢查（start 時鎖定 uniq、tex，0 = 關閉）：WTA 後再 2 級（F1、F2）
+--     c1 = 最小 cost、c2 = |k - disp| >= 2 的最小 cost（wta.min2）、gap = c2 - c1
+--     唯一性：gap * 64 < c1 * uniq（最佳值沒有明顯比其他視差好）；低紋理：gap < tex（cost 曲線太平）
+--     任一成立時視差送 0（無效，與左右一致性檢查的無效值相同）
+--
+--   左右一致性檢查（lr = 1，start 時鎖定，需 W >= LR_MIN_W）：同一份 cost 同時求右圖視差，不必左右翻轉再算一次
+--     右圖像素 xr 的視差 DR(xr) = argmin_d C(xr + d, d)，只取內部左像素（xr + d <= W - 3），同分取小 d
+--     R 級（與 WTA 輸入同拍）：R(k) = 右圖像素 x - k 目前的最佳 (cost, d)；每個內部結果 x 進來時
+--       R(0) = (C(x, 0), 0)、R(k) = C(x, k) < R(k-1) ? (C(x, k), k) : R(k-1)（每列第一個結果時 R(k-1) 視為空）
+--       R(D-1) 收齊 D 個視差 → 寫入右視差 RAM；列尾時 R(0 .. D-2) 也已是最終值，依 xr 由小到大複製到 sh，
+--       之後每 clk 寫一個（drain，D - 1 個；W >= LR_MIN_W 保證每列內部像素多於 D - 1）
+--       檢查器可以緊跟在 drain 後面：x <= 已寫入的 xr 即可檢查
+--     右視差 RAM：4 列（內部列號 mod 4）× 2048
+--     檢查器 K1 ~ K4：依序取 FIFO 的左視差 d（x 需 <= 本列已寫入的右像素，或整列已完成）
+--       xr = x - d；d = 0 或 xr < 2 或 |DR(xr) - d| > 1 → 0，否則 d；結果寫入 chk FIFO，輸出排序器改從 chk 取
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -35,6 +51,9 @@ entity stereo_core is
     height    : in  unsigned(10 downto 0);
     aggr      : in  std_logic;  -- 1 = 9x9 代價聚合（start 時鎖定）
     dlim      : in  unsigned(6 downto 0);  -- 搜尋上限：只比較 d <= dlim；0 = 不限制（start 時鎖定）
+    uniq      : in  unsigned(5 downto 0);  -- 唯一性檢查比例 uniq / 64；0 = 關閉（start 時鎖定）
+    tex       : in  unsigned(11 downto 0); -- 低紋理門檻（cost 差）；0 = 關閉（start 時鎖定）
+    lr        : in  std_logic;             -- 1 = 左右一致性檢查（start 時鎖定，W >= LR_MIN_W，由暫存器端檢查）
     busy      : out std_logic;
     done      : out std_logic;
     sync_err  : out std_logic;  -- 輸入 tuser / tlast 位置與 width、height 不符（黏住，start 時清除）
@@ -66,8 +85,8 @@ architecture rtl of stereo_core is
   constant AW       : positive := 12;                -- WTA 的 cost 寬度（聚合後最大 2511）
   constant INVALID  : unsigned(CW-1 downto 0) := to_unsigned(31, CW);
   constant TAG_LAT  : natural := 3 + LOGD;           -- E → WTA 輸出（Hamming 2 + WTA 輸入暫存 1 + LOGD）
-  constant FIFO_D   : positive := 64;
-  constant PIPE_MAX : natural := 24 + LOGD;          -- 管線內最多同時存在的結果數（含聚合 6 clk 與餘裕）
+  constant FIFO_D   : positive := 512;               -- 左右一致性檢查：列尾等 drain 時下一列仍可繼續輸入
+  constant PIPE_MAX : natural := 26 + LOGD;          -- 管線內最多同時存在的結果數（含聚合 6 clk 與餘裕）
 
   -- 設定與狀態
   signal w_r, h_r   : natural range 0 to 2047 := 0;
@@ -149,6 +168,60 @@ architecture rtl of stereo_core is
   signal w_valid    : std_logic;
   signal w_disp     : unsigned(LOGD-1 downto 0);
   signal w_min      : unsigned(AW-1 downto 0);
+  signal w_min2     : unsigned(AW-1 downto 0);
+  signal uniq_r     : unsigned(5 downto 0) := (others => '0');
+  signal tex_r      : unsigned(11 downto 0) := (others => '0');
+  -- F1：gap、c1 * uniq；F2：判斷
+  signal f1_push, f2_push : std_logic := '0';
+  signal f1_disp    : unsigned(LOGD-1 downto 0) := (others => '0');
+  signal f1_gap     : unsigned(AW-1 downto 0) := (others => '0');
+  signal f1_prod    : unsigned(AW+5 downto 0) := (others => '0');
+  signal f2_disp    : std_logic_vector(7 downto 0) := (others => '0');
+
+  -- 左右一致性檢查
+  type rc_arr is array (0 to D-1) of unsigned(AW-1 downto 0);
+  type ri_arr is array (0 to D-1) of unsigned(LOGD-1 downto 0);
+  signal lr_r       : std_logic := '0';
+  signal ni_m1      : natural range 0 to 2047 := 0;  -- 每列內部結果數 - 1 = W - 5
+  signal tag_in     : std_logic;                     -- 與 valid_wr 對齊的內部位置標記
+  signal r_go       : std_logic;
+  signal rc         : rc_arr := (others => (others => '1'));
+  signal ri         : ri_arr := (others => (others => '0'));
+  signal rx         : natural range 0 to 2047 := 0;  -- 本列第幾個內部結果
+  signal prow       : natural range 0 to 2047 := 0;  -- R 級所在的內部列
+  signal sh         : ri_arr := (others => (others => '0'));
+  signal dr_n       : natural range 0 to D := 0;     -- drain 剩餘個數
+  signal drow       : natural range 0 to 2047 := 0;  -- drain 中的列
+  signal dr_done    : integer range -1 to 2047 := -1; -- drain 已寫入的最大 xr
+  signal dr_x       : natural range 0 to 2047 := 0;
+  signal dr_b       : natural range 0 to 3 := 0;
+  signal rows_done  : natural range 0 to 2047 := 0;  -- 右視差已全部寫入的列數
+  signal norm_x     : integer range -1 to 2047 := -1; -- 本列（prow）已寫入的最大 xr
+  signal rw_en      : std_logic := '0';
+  signal rw_a       : natural range 0 to 4 * 2048 - 1 := 0;
+  signal rw_d       : unsigned(LOGD-1 downto 0) := (others => '0');
+  type rram_t is array (0 to 4 * 2048 - 1) of unsigned(LOGD-1 downto 0);
+  signal rram       : rram_t;
+  signal rr_a       : natural range 0 to 4 * 2048 - 1;
+  signal rr_q       : unsigned(LOGD-1 downto 0) := (others => '0');
+  -- 檢查器
+  signal c_rd       : natural range 0 to FIFO_D-1 := 0;
+  signal c_cnt      : natural range 0 to FIFO_D := 0;
+  signal cx         : natural range 0 to 2047 := 2;
+  signal cy         : natural range 0 to 2047 := 0;
+  signal c_go       : std_logic;
+  signal k1_v, k2_v : std_logic := '0';
+  signal k1_d, k2_d : unsigned(7 downto 0) := (others => '0');
+  signal k1_x       : natural range 0 to 2047 := 0;
+  signal k1_b       : natural range 0 to 3 := 0;
+  signal k2_ok, k3_ok : std_logic := '0';
+  signal k3_v       : std_logic := '0';
+  signal k3_d       : unsigned(7 downto 0) := (others => '0');
+  signal k3_q       : unsigned(LOGD-1 downto 0) := (others => '0');
+  signal k1_s, k2_s, k3_s : natural range 0 to FIFO_D-1 := 0;
+  type chk_t is array (0 to FIFO_D-1) of std_logic_vector(7 downto 0);
+  signal chk        : chk_t;
+  signal n_chk      : natural range 0 to FIFO_D := 0;
   signal int_sh     : std_logic_vector(1 to TAG_LAT) := (others => '0');
   signal tag_w      : std_logic;
 
@@ -179,6 +252,8 @@ begin
         running <= '0'; in_done <= '1'; ix <= 0; iy <= 0; flushing <= '0';
       elsif start = '1' then
         w_r <= to_integer(width);  h_r <= to_integer(height);  aggr_r <= aggr;  dlim_r <= dlim;
+        uniq_r <= uniq;  tex_r <= tex;  lr_r <= lr;
+        ni_m1 <= to_integer(width) - 5;
         w_m1 <= to_integer(width) - 1;   h_m1 <= to_integer(height) - 1;   -- start 前已檢查寬高 >= 5
         w_m3 <= to_integer(width) - 3;   h_m2 <= to_integer(height) - 2;
         running <= '1'; in_done <= '0'; ix <= 0; iy <= 0; flushing <= '0';
@@ -367,20 +442,162 @@ begin
   end process;
 
   wta_i : entity work.wta generic map (D => D, CW => AW)
-    port map (clk, valid_wr, costs_wr, w_valid, w_disp, w_min);
+    port map (clk, valid_wr, costs_wr, w_valid, w_disp, w_min, w_min2);
+
+  ---------------------------------------------------------------- F1、F2：唯一性、低紋理檢查
+  process (clk)
+  begin
+    if rising_edge(clk) then
+      f1_push <= w_valid and tag_w;
+      f1_disp <= w_disp;
+      f1_gap  <= w_min2 - w_min;                     -- min2 >= min（min 是全部的最小值）
+      f1_prod <= w_min * uniq_r;
+      f2_push <= f1_push;
+      if shift_left(resize(f1_gap, AW + 6), 6) < f1_prod or f1_gap < tex_r then
+        f2_disp <= (others => '0');
+      else
+        f2_disp <= std_logic_vector(resize(f1_disp, 8));
+      end if;
+    end if;
+  end process;
+
+  ---------------------------------------------------------------- 左右一致性檢查：右圖視差（R 級，與 WTA 輸入同拍）
+  tag_in <= int_ash(1) when aggr_r = '1' else int_sh(TAG_LAT - LOGD);
+  r_go   <= valid_wr and tag_in and lr_r;
+
+  process (clk)
+    variable nc : rc_arr;
+    variable nix : ri_arr;
+    variable ck : unsigned(AW-1 downto 0);
+  begin
+    if rising_edge(clk) then
+      rw_en <= '0';
+      if start = '1' then
+        rx <= 0; prow <= 0; dr_n <= 0; rows_done <= 0; norm_x <= -1;
+      else
+        if r_go = '1' then
+          for k in 0 to D-1 loop
+            ck := unsigned(costs_wr(AW*k+AW-1 downto AW*k));
+            if k = 0 then
+              nc(k) := ck;  nix(k) := to_unsigned(0, LOGD);
+            elsif rx = 0 or ck < rc(k-1) then          -- 同分保留較小的 d
+              nc(k) := ck;  nix(k) := to_unsigned(k, LOGD);
+            else
+              nc(k) := rc(k-1);  nix(k) := ri(k-1);
+            end if;
+          end loop;
+          rc <= nc;  ri <= nix;
+          if rx >= D - 1 then                        -- 右圖像素 rx - (D-1) + 2 收齊
+            rw_en <= '1';
+            rw_a  <= (prow mod 4) * 2048 + rx - (D - 1) + 2;
+            rw_d  <= nix(D-1);
+            norm_x <= rx - (D - 1) + 2;
+          end if;
+          if rx = ni_m1 then                         -- 列尾：剩下的右像素已是最終值
+            for j in 0 to D-2 loop                   -- sh(j) = 右圖像素 W - 3 - (D - 2) + j
+              sh(j) <= nix(D-2-j);
+            end loop;
+            dr_n <= D - 1;
+            dr_x <= ni_m1 + 2 - (D - 2);             -- 第一個 = W - 3 - (D - 2)
+            dr_b <= prow mod 4;
+            drow <= prow;
+            dr_done <= -1;
+            rx <= 0;  prow <= prow + 1;  norm_x <= -1;
+          else
+            rx <= rx + 1;
+          end if;
+        end if;
+        if dr_n > 0 then                             -- 與下一列的一般寫入不會同時發生（下一列第 D 個結果才開始寫）
+          rw_en <= '1';
+          rw_a  <= dr_b * 2048 + dr_x;
+          rw_d  <= sh(0);
+          for k in 0 to D-3 loop
+            sh(k) <= sh(k+1);
+          end loop;
+          dr_done <= dr_x;
+          dr_x <= dr_x + 1;
+          dr_n <= dr_n - 1;
+          if dr_n = 1 then
+            rows_done <= rows_done + 1;
+          end if;
+        end if;
+      end if;
+    end if;
+  end process;
+
+  -- 右視差 RAM（BRAM，寫入埠 + 同步讀取埠）
+  process (clk)
+  begin
+    if rising_edge(clk) then
+      if rw_en = '1' then
+        rram(rw_a) <= rw_d;
+      end if;
+      rr_q <= rram(rr_a);
+    end if;
+  end process;
+
+  ---------------------------------------------------------------- 檢查器 K1 ~ K4
+  -- K1：取 FIFO 左視差；條件：該列右視差全部寫完，或 x <= 該列已寫入的最大 xr（一般寫入或 drain）
+  -- K2 的讀取位址由 K1 暫存器直接算出，RAM 在 K2 讀出，K3 暫存，K4 比較
+  rr_a <= k1_b * 2048 + (k1_x - to_integer(k1_d)) when k1_x >= to_integer(k1_d) + 2 else k1_b * 2048;
+  c_go <= '1' when lr_r = '1' and c_cnt > 0 and
+                   (cy < rows_done or (cy = prow and cx <= norm_x) or (dr_n > 0 and cy = drow and cx <= dr_done)) else '0';
+
+  process (clk)
+    variable xr : integer;
+  begin
+    if rising_edge(clk) then
+      if rst = '1' or start = '1' then
+        c_rd <= 0; cx <= 2; cy <= 0; k1_v <= '0'; k2_v <= '0'; k3_v <= '0';
+      else
+        k1_v <= c_go;
+        if c_go = '1' then
+          k1_d <= unsigned(fifo(c_rd));
+          k1_x <= cx;  k1_b <= cy mod 4;  k1_s <= c_rd;
+          c_rd <= (c_rd + 1) mod FIFO_D;
+          if cx = ni_m1 + 2 then cx <= 2; cy <= cy + 1; else cx <= cx + 1; end if;
+        end if;
+        -- K2：讀右視差
+        k2_v <= k1_v;  k2_d <= k1_d;  k2_s <= k1_s;
+        xr := k1_x - to_integer(k1_d);
+        if k1_d /= 0 and xr >= 2 then k2_ok <= '1'; else k2_ok <= '0'; end if;
+        -- K3：暫存 RAM 輸出
+        k3_v <= k2_v;  k3_d <= k2_d;  k3_s <= k2_s;  k3_ok <= k2_ok;  k3_q <= rr_q;
+        -- K4：比較、寫入 chk
+        if k3_v = '1' then
+          if k3_ok = '1' and abs (to_integer(k3_q) - to_integer(k3_d)) <= 1 then
+            chk(k3_s) <= std_logic_vector(k3_d);
+          else
+            chk(k3_s) <= (others => '0');
+          end if;
+        end if;
+      end if;
+    end if;
+  end process;
 
   ---------------------------------------------------------------- FIFO
-  push <= w_valid and tag_w;
+  push <= f2_push;
   pop  <= ov and m_axis_tready and not border;
 
   process (clk)
   begin
     if rising_edge(clk) then
       if rst = '1' or start = '1' then
-        f_wr <= 0; f_rd <= 0; f_cnt <= 0;
+        f_wr <= 0; f_rd <= 0; f_cnt <= 0; c_cnt <= 0; n_chk <= 0;
       else
+        -- c_cnt：檢查器尚未取的個數；n_chk：檢查完、輸出排序器尚未取的個數
+        if push = '1' and c_go = '0' and lr_r = '1' then
+          c_cnt <= c_cnt + 1;
+        elsif push = '0' and c_go = '1' then
+          c_cnt <= c_cnt - 1;
+        end if;
+        if k3_v = '1' and pop = '0' then
+          n_chk <= n_chk + 1;
+        elsif k3_v = '0' and pop = '1' and lr_r = '1' then
+          n_chk <= n_chk - 1;
+        end if;
         if push = '1' then
-          fifo(f_wr) <= std_logic_vector(resize(w_disp, 8));
+          fifo(f_wr) <= f2_disp;
           f_wr <= (f_wr + 1) mod FIFO_D;
         end if;
         if pop = '1' then
@@ -396,10 +613,10 @@ begin
   end process;
 
   ---------------------------------------------------------------- 輸出排序器
-  ov     <= '1' when out_on = '1' and (border = '1' or f_cnt > 0) else '0';
+  ov     <= '1' when out_on = '1' and (border = '1' or (lr_r = '0' and f_cnt > 0) or (lr_r = '1' and n_chk > 0)) else '0';
 
   m_axis_tvalid <= ov;
-  m_axis_tdata  <= (others => '0') when border = '1' else fifo(f_rd);
+  m_axis_tdata  <= (others => '0') when border = '1' else chk(f_rd) when lr_r = '1' else fifo(f_rd);
   m_axis_tuser  <= '1' when ox = 0 and oy = 0 else '0';
   m_axis_tlast  <= '1' when ox = w_m1 else '0';
 

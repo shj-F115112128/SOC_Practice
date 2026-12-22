@@ -1,6 +1,7 @@
 -- DDR 讀取端：AXI4 讀取 Master + 左右兩通道讀取排程器
 --
---   start 時鎖定兩張影像的起始位址（byte，須 256 B 對齊）與 word 數（每 word 64 bit = 8 個灰階像素）
+--   start 時鎖定兩個通道的起始位址（byte，須 256 B 對齊）與各自的 word 數（每 word 64 bit = 8 個灰階像素；
+--     校正階段通道 1 讀的是查表，長度和通道 0 不同）
 --   讀取排程：通道 0（左）、通道 1（右）輪流（round-robin）。一個通道可以發 burst 的條件：
 --     還有 word 沒讀、它的 PingPong 有空 bank（pp_free = 1）、目前沒有其他 burst 在進行
 --   每個 burst 長度 = BANK 個 word（最後一個可較短）；起始位址 256 B 對齊且 BANK*8 整除 4096，因此不跨 4 KB 邊界
@@ -21,7 +22,8 @@ entity ddr_reader is
     start    : in  std_logic;
     base0    : in  unsigned(31 downto 0);
     base1    : in  unsigned(31 downto 0);
-    nwords   : in  unsigned(19 downto 0);   -- 每個通道的 word 數
+    nwords   : in  unsigned(19 downto 0);   -- 通道 0 的 word 數
+    nwords1  : in  unsigned(19 downto 0);   -- 通道 1 的 word 數
     rd_done  : out std_logic;
     -- 通道 0 / 1 的 PingPong 寫入端
     pp_free  : in  std_logic_vector(1 downto 0);
@@ -93,7 +95,7 @@ begin
         addr(0)   <= base0;
         addr(1)   <= base1;
         remain(0) <= to_integer(nwords);
-        remain(1) <= to_integer(nwords);
+        remain(1) <= to_integer(nwords1);
         last_ch   <= 1;
         bursts    <= (others => '0');
         state     <= S_ARB;

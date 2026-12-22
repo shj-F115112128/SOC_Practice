@@ -21,7 +21,10 @@ entity tb_stereo_ip is
     WGAP_PCT : natural  := 0;       -- 記憶體 wready 隨機空拍
     RUNS     : positive := 2;
     AGGR     : boolean  := false;  -- AGG.AGGR（EXP_FILE 用 stream --aggr 產生）
-    DLIM     : natural  := 0        -- AGG.DLIM（EXP_FILE 用 stream --dlim N 產生）
+    DLIM     : natural  := 0;       -- AGG.DLIM（EXP_FILE 用 stream --dlim N 產生）
+    UNIQ     : natural  := 0;       -- FILT.UNIQ（EXP_FILE 用 stream --uniq U 產生）
+    TEX      : natural  := 0;       -- FILT.TEX（EXP_FILE 用 stream --tex T 產生）
+    LR       : boolean  := false    -- FILT.LR（EXP_FILE 用 stream --lr 產生）
   );
 end entity;
 
@@ -39,7 +42,7 @@ architecture sim of tb_stereo_ip is
   signal aresetn : std_logic := '0';
 
   -- AXI4-Lite
-  signal awaddr, araddr : std_logic_vector(5 downto 0) := (others => '0');
+  signal awaddr, araddr : std_logic_vector(6 downto 0) := (others => '0');
   signal awvalid, wvalid, bready, arvalid, rready : std_logic := '0';
   signal awready, wready, bvalid, arready, rvalid : std_logic;
   signal wdata  : std_logic_vector(31 downto 0) := (others => '0');
@@ -189,12 +192,13 @@ begin
       end if;
     end procedure;
 
-    procedure wr(a : natural; d : natural) is
+    procedure wr(a : natural; d : natural; hi : std_logic := '0') is   -- hi = bit 31
       variable aw_ok, w_ok : boolean := false;
       variable k : natural := 0;
     begin
-      awaddr <= std_logic_vector(to_unsigned(a, 6));
+      awaddr <= std_logic_vector(to_unsigned(a, 7));
       wdata  <= std_logic_vector(to_unsigned(d, 32));
+      wdata(31) <= hi;
       wstrb  <= "1111";
       awvalid <= '1'; wvalid <= '1';
       while not (aw_ok and w_ok) loop
@@ -216,7 +220,7 @@ begin
     procedure rd(a : natural; d : out std_logic_vector(31 downto 0)) is
       variable k : natural := 0;
     begin
-      araddr  <= std_logic_vector(to_unsigned(a, 6));
+      araddr  <= std_logic_vector(to_unsigned(a, 7));
       arvalid <= '1';
       loop
         tick;
@@ -252,6 +256,11 @@ begin
         wr(16#3C#, DLIM * 2**24 + 16#10000#);   -- AGG.AGGR = 1
       else
         wr(16#3C#, DLIM * 2**24);
+      end if;
+      if LR then
+        wr(16#58#, TEX * 2**16 + UNIQ, hi => '1');   -- FILT，bit 31 LR
+      else
+        wr(16#58#, TEX * 2**16 + UNIQ);    -- FILT
       end if;
       wr(16#00#, 1);                       -- START
       t0 := cyc;

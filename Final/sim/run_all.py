@@ -2,7 +2,7 @@
 
   python run_all.py            全部（含整張影像，時間較長）
   python run_all.py --quick    只跑單元測試與 40 x 24 小影像
-  python run_all.py core ip    只跑指定項目：units pingpong regs reader writer core aggr ip
+  python run_all.py core ip    只跑指定項目：units pingpong regs reader writer core aggr ip rect
 
 每項呼叫對應的 run_*.bat，testbench 自行與期待值比對並印出 PASS / FAIL；完整輸出存在 log/<項目>.log。
 判定為 PASS 需同時符合：模擬正常結束、印出的 PASS 數等於應有的模擬次數、沒有任何 FAIL 或 Error。
@@ -23,8 +23,9 @@ TESTS = {
     "reader": ("ddr_reader：burst 8 ~ 64、讀取空拍", 5, 5),
     "writer": ("ddr_writer：burst 8 ~ 64、寫入空拍、WSTRB", 4, 4),
     "core": ("stereo_core：整張影像，逐像素比對", 5, 1),
-    "aggr": ("stereo_core + 9x9 聚合：整張影像，逐像素比對", 4, 1),
-    "ip": ("stereo_ip：AXI 記憶體 → 視差 → AXI 記憶體", 4, 1),
+    "aggr": ("stereo_core + 9x9 聚合、可信度、左右一致性：整張影像，逐像素比對", 8, 1),
+    "ip": ("stereo_ip：AXI 記憶體 → 視差 → AXI 記憶體", 6, 1),
+    "rect": ("stereo_ip 校正模式：未校正影像 → 校正影像與視差", 3, 1),
 }
 
 
