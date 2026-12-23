@@ -7,13 +7,13 @@
 --
 --   管線（每 clk 前進，不停頓）：
 --     A 輸入計數 x, y → B line buffer 輸出一行 5 像素 → C 5x5 視窗移位 → D Census（左、右）
---     → E 右圖 census 延遲線 crs(d) = CR(xc-d) → G D 個 Hamming（2 clk）→ G+LOGD WTA → FIFO
+--     → E 右圖 census 延遲線 crs(d) = CR(xc-d) → G D 個 Hamming distance（2 clk，本檔稱 cost）→ G+LOGD WTA → FIFO
 --   視窗中心 (xc, yc) = (x-2, y-2)；中心在內部（2 <= xc <= W-3、2 <= yc <= H-3）⇔ 輸入 x >= 4、y >= 4
 --   x - d < 2（右圖 census 無效）或 d 超過搜尋上限 dlim 時，cost 設為 31
 --   只有內部像素的結果進 FIFO；輸出排序器依 (ox, oy) 決定：邊界送 0，內部從 FIFO 取
 --   s_axis_tready 依 FIFO 剩餘空間決定，保證管線內的結果一定放得進 FIFO
 --
---   代價聚合（aggr = 1，start 時鎖定，W <= AGG_W）：G 的 D 個 cost 改送 cost_aggr9，WTA 比較 9x9 加總後的 cost。
+--   9x9 聚合（aggr = 1，start 時鎖定，W <= AGG_W）：G 的 D 個 cost 改送 cost_aggr9，WTA 比較 9x9 加總後的 cost。
 --   聚合中心比 cost 位置再晚 4 列 + 4 像素，輸入全部收完後內部再推進 4W + 4 個空位置（flush），
 --   這些位置的 census 中心落在第 H-2 列以後（邊界或影像外），cost 視為 0。
 --   每個結果都在某次接收（含 flush）後固定 clk 數產生，FIFO 空間檢查方式不變
@@ -41,7 +41,7 @@ entity stereo_core is
   generic (
     D     : positive := 128;    -- 視差數，2 的次方（專案定案 D = 128）
     MAX_W : positive := 1280;   -- 最大寬度（line buffer 深度），Pcam 1280×720
-    AGG_W : positive := 512     -- 代價聚合的最大寬度（cost_aggr9 的 RAM 深度，2 的次方）
+    AGG_W : positive := 512     -- 9x9 聚合的最大寬度（cost_aggr9 的 RAM 深度，2 的次方）
   );
   port (
     clk       : in  std_logic;
@@ -49,7 +49,7 @@ entity stereo_core is
     start     : in  std_logic;
     width     : in  unsigned(10 downto 0);
     height    : in  unsigned(10 downto 0);
-    aggr      : in  std_logic;  -- 1 = 9x9 代價聚合（start 時鎖定）
+    aggr      : in  std_logic;  -- 1 = 9x9 聚合（start 時鎖定）
     dlim      : in  unsigned(6 downto 0);  -- 搜尋上限：只比較 d <= dlim；0 = 不限制（start 時鎖定）
     uniq      : in  unsigned(5 downto 0);  -- 唯一性檢查比例 uniq / 64；0 = 關閉（start 時鎖定）
     tex       : in  unsigned(11 downto 0); -- 低紋理門檻（cost 差）；0 = 關閉（start 時鎖定）
@@ -153,7 +153,7 @@ architecture rtl of stereo_core is
   signal costs_g    : std_logic_vector(D*CW-1 downto 0);
   signal col_g      : natural range 0 to AGG_W-1 := 0;
 
-  -- 代價聚合
+  -- 9x9 聚合
   signal a_in_v     : std_logic;
   signal a_valid    : std_logic;
   signal a_int      : std_logic;
@@ -408,7 +408,7 @@ begin
     end if;
   end process;
 
-  ---------------------------------------------------------------- 代價聚合
+  ---------------------------------------------------------------- 9x9 聚合
   a_in_v <= hv(0) and aggr_r;
 
   agg_i : entity work.cost_aggr9 generic map (D => D, MAX_W => AGG_W)

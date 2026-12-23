@@ -16,9 +16,9 @@
 --     0x30 WR_BURSTS    R    PPA：AXI4 寫入 burst 數
 --     0x34 IN_WAIT      R    PPA：輸入階段運算核心沒有收到像素的 clk 數
 --     0x38 OUT_BLOCKED  R    PPA：運算核心輸出有資料但下游不收的 clk 數
---     0x3C AGG          R/W  bit 16 AGGR：1 = 9x9 代價聚合；bit 30:24 DLIM：搜尋上限，只比較 d <= DLIM，0 = 不限制
+--     0x3C AGG          R/W  bit 16 AGGR：1 = 9x9 聚合；bit 30:24 DLIM：搜尋上限，只比較 d <= DLIM，0 = 不限制
 --                            （兩者在 START 時鎖定，忙碌中改寫不影響進行中的影像）
---                            bit 23:20 = 聚合視窗邊長 9（唯讀）、bit 15:0 = AGG_W（代價聚合的最大寬度，唯讀）
+--                            bit 23:20 = 聚合視窗邊長 9（唯讀）、bit 15:0 = AGG_W（9x9 聚合的最大寬度，唯讀）
 --     0x40 RECT         R/W  bit0 EN：1 = 先校正左右圖（rect_unit）再算視差；bit1 MIRROR：左右一致性檢查的第二次，
 --                            校正後的右圖翻轉當左圖、左圖翻轉當右圖（兩者在 START 時鎖定）
 --                            bit 15:8 = 原圖列快取列數 K、bit 31:16 = 校正的最大寬度 RECT_W（唯讀）

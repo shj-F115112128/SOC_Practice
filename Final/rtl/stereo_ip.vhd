@@ -2,7 +2,7 @@
 --
 --   資料流：
 --     ddr_reader（左右輪流讀 DDR）→ PingPong L、PingPong R → unpack（1 word → 8 對左右像素，AXI4-Stream）
---     → stereo_core（AGG.AGGR = 1 時含 9x9 代價聚合）→ pack（8 個視差 → 1 word）→ PingPong 輸出 → ddr_writer（寫回 DDR）
+--     → stereo_core（AGG.AGGR = 1 時含 9x9 聚合）→ pack（8 個視差 → 1 word）→ PingPong 輸出 → ddr_writer（寫回 DDR）
 --   DDR 中的影像以 raster 順序連續存放，1 word = 64 bit = 8 個像素，第一個像素在最低 byte；
 --     最後一個 word 不足 8 個像素時，讀進來的多餘 byte 丟棄，寫出去的只寫有效 byte（WSTRB）
 --   控制：CPU 經 stereo_regs 寫位址、寬高後寫 START；start 同一個 clk 清除三顆 PingPong，並啟動讀取端、寫入端、運算核心
@@ -28,7 +28,7 @@ entity stereo_ip is
   generic (
     D     : positive := 128;    -- 視差數
     MAX_W : positive := 1280;   -- 最大寬度
-    AGG_W : positive := 512;    -- 代價聚合的最大寬度（2 的次方）
+    AGG_W : positive := 512;    -- 9x9 聚合的最大寬度（2 的次方）
     BANK  : positive := 32;     -- PingPong bank = AXI burst 長度（word）
     RECT_W : positive := 640;   -- 校正的最大寬度（8 的倍數）
     RECT_K : positive := 64     -- 校正的原圖列快取列數

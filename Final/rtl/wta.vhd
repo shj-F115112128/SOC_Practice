@@ -1,4 +1,4 @@
--- Winner-take-all：D 個 cost 取最小值的索引（視差），同分取較小的索引
+-- Winner-take-all：D 個 cost（Hamming distance，聚合時為 9x9 加總）取最小值的索引（視差），同分取較小的索引
 --   costs：cost k 位於 costs(CW*k+CW-1 downto CW*k)
 --   二元比較樹，每層一級暫存器；D 必須是 2 的次方，延遲 log2(D) clk
 --   每個比較節點左邊為較小索引，left <= right 時選 left，因此同分保留最小索引

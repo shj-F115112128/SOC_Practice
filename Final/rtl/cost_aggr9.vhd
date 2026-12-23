@@ -1,4 +1,4 @@
--- 代價聚合（cost aggregation）：D 個 cost 各自在 9x9 範圍加總，定義見 model/stereo_golden.py 的 aggregate()
+-- 9x9 聚合（cost aggregation）：D 個 cost（即 Hamming distance）各自在 9x9 範圍加總，定義見 model/stereo_golden.py 的 aggregate()
 --
 --   輸入依 raster 順序，每個位置一組 D 個 5-bit cost（in_valid 為 1 的 clk 收一個位置，可不連續）
 --   int_in = 0（census 無效的邊界位置）時該位置的 cost 視為 0
