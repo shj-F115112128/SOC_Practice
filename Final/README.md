@@ -275,7 +275,9 @@ d 為整數，有 ±0.5 像素的量化誤差，造成距離誤差 ΔZ ≈ 0.5 �
 |---|---|
 | line buffer | 以 BRAM 儲存前 4 列像素，組成 5 × 5 視窗 |
 
-節點標示延遲 L 與啟動間隔 II，單位為 0.1 ms；II = 333 即畫格週期 33.3 ms。
+節點標示延遲 L 與啟動間隔 II，單位為 0.1 ms。II 為節點本身最短多久可以接下一對影像：三個 FPGA 節點共用一次 START（1.90 ms），因此 II 皆為 19。
+攝影機每 33.3 ms 一對（II = 333）是整個系統的瓶頸；取亮度、FPGA、距離在主迴圈依序執行，合計 7.1 ms，畫面合成 8.0 ms 由另一個核心執行。
+L 為板子實測：校正左右各取實測 1.34 ms 的一半，讀回時間由主迴圈總時間推算。
 
 ![系統_AOV](Final_diagram/系統_AOV.png)
 🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_AOV.png)
