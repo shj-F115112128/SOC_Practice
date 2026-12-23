@@ -212,6 +212,7 @@ d 為整數，有 ±0.5 像素的量化誤差，造成距離誤差 ΔZ ≈ 0.5 �
 | PingPong 緩衝 | 兩個記憶體區塊（bank）輪流寫入與讀出，寫滿即交換 |
 
 影像經 USB 進入 DDR，`stereo_ip` 由 HP0 讀入未校正影像與查表、寫回校正影像與視差，VDMA 由 HP1 讀出畫面緩衝區。
+淡紅虛線 ①～⑨ 為一對影像的資料路徑：每一段都經過 DDR，`stereo_ip` 自行由 HP0 讀寫，CPU 只經 GP0 寫入設定與 START。
 
 ![系統_方塊圖](Final_diagram/系統_方塊圖.drawio.png)
 🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_%E6%96%B9%E5%A1%8A%E5%9C%96.drawio.png)
