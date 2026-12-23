@@ -90,6 +90,7 @@ Teddy 影像 [[2]](#ref-2)，上排為輸入與正確視差，下排為計算結
 |---|---|
 | Census 特徵碼 | 將像素與周圍 24 個鄰居比較亮暗，得到的 24-bit 編碼 |
 | Hamming distance | 左右兩個特徵碼中不同的位元數，即本專案的匹配代價（cost），越小越相似 |
+| C(d) | 視差為 d 時的 Hamming distance：左圖 (x, y) 與右圖 (x − d, y) 特徵碼比較，d = 0 ~ 127；開啟 9 × 9 聚合時為周圍 81 個像素的加總 |
 | WTA（winner-take-all） | 從 128 個候選位置中選出 Hamming distance（開啟聚合時為 9 × 9 加總）最小者 |
 | ROI（Region of Interest） | 畫面中央的方框（影像寬、高各 1/4），距離只由框內的視差計算 |
 | V4L2 | Linux 的影像擷取介面 |
