@@ -11,6 +11,8 @@
 D=/run/media/mmcblk0p1/stereo
 cd $D || exit 1
 [ -f noauto ] && { echo "noauto: skipped"; exit 0; }
+# network: direct cable to PC 192.168.178.225; stop DHCP (no server)
+killall udhcpc 2>/dev/null; ifconfig eth0 192.168.178.50 netmask 255.255.255.0 up
 
 mkdir -p /lib/firmware
 cp stereo_lr.bin /lib/firmware/
