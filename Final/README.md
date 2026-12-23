@@ -224,6 +224,16 @@ d 為整數，有 ±0.5 像素的量化誤差，造成距離誤差 ΔZ ≈ 0.5 �
 
 </details>
 
+<details>
+<summary>Vivado Block Design（<code>vivado/build_bd_hdmi.tcl</code> 產生）</summary>
+
+![Vivado Block Design](result/vivado/block_design.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/result/vivado/block_design.png)
+
+`stereo` 為本專案的 `stereo_ip`（RTL 模組），其餘為 Xilinx / Digilent IP。
+
+</details>
+
 | `stereo_ip` 模組 | 功能 |
 |---|---|
 | [`stereo_regs`](rtl/stereo_regs.vhd) | AXI4-Lite 暫存器、中斷 |
@@ -514,9 +524,20 @@ FPGA 校正與 ARM 校正逐像素相同，約 30 對 / 秒，有效視差約 54
 | FF | 3,879（3.6 %） | 7,143（6.7 %） | 27,593（25.9 %） | 31,042（29.2 %） |
 | BRAM（36 Kb） | 4 | 4 | 96.5（68.9 %） | 101（72.1 %） |
 | DSP | 0 | 0 | 9 | 9（4.1 %） |
-| 動態功耗（Vivado 估計） | 0.032 W | 0.048 W | 0.971 W | 2.739 W（其中 PS 1.415 W） |
+| 動態功耗（Vivado 估計） | 0.032 W | 0.048 W | 0.971 W | 2.739 W（其中 PS 1.413 W） |
 
 D 加倍時 LUT、FF 約加倍，BRAM 與處理速度不變；聚合是 BRAM 用量最大的部分，校正列快取次之。
+
+<details>
+<summary>Vivado 報告原圖（整個系統，佈局繞線後）</summary>
+
+| 資源使用率 | 時序 |
+|---|---|
+| ![Utilization](result/vivado/utilization.png) | ![Timing](result/vivado/timing.png) |
+
+![Power](result/vivado/power.png)
+
+</details>
 
 ---
 
