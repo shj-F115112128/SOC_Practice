@@ -8,7 +8,7 @@
       "id": "stereo-system",
       "title": "雙眼立體視覺深度估測系統",
       "defaultLevel": "SYS",
-      "description": "320 × 240、FPGA 校正、9 × 9 聚合、可信度與左右一致性檢查（開機自動啟動設定）。1 tick = 0.1 ms，L 為板子實測；II 為節點本身最短的再啟動間隔，攝影機 333 tick（30 fps）為瓶頸。"
+      "description": "320 × 240、FPGA 影像校正、9 × 9 聚合、可信度與左右一致性檢查（開機自動啟動設定）。1 tick = 0.1 ms，L 為板子實測；II 為節點本身最短的再啟動間隔，攝影機 333 tick（30 fps）為瓶頸。"
     },
     "parameters": {},
     "clockDomains": [
@@ -91,7 +91,7 @@
       },
       {
         "id": "z",
-        "name": "中央區域距離 Z",
+        "name": "ROI 距離 Z",
         "type": "unsigned",
         "width": 32,
         "shape": []

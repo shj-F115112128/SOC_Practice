@@ -109,9 +109,9 @@
       },
       {
         "id": "rl",
-        "label": "校正左（FPGA）",
+        "label": "影像校正左(FPGA)",
         "kind": "activity",
-        "F": "stereo_ip P_RL：rect_unit 查表 + 雙線性內插，每 clk 1 像素；0.67 ms（RECT_CYCLES 實測 1.34 ms 的一半）；II = stereo_ip 一次 START 1.90 ms",
+        "F": "stereo_ip P_RL：rect_unit 依校正查表雙線性內插，每 clk 1 像素；0.67 ms（RECT_CYCLES 實測 1.34 ms 的一半）；II = stereo_ip 一次 START 1.90 ms",
         "I": [
           "ul"
         ],
@@ -151,7 +151,7 @@
       },
       {
         "id": "rr",
-        "label": "校正右（FPGA）",
+        "label": "影像校正右(FPGA)",
         "kind": "activity",
         "F": "stereo_ip P_RR：與左圖共用 rect_unit，因此在其後執行；0.67 ms；II = 1.90 ms",
         "I": [
@@ -193,9 +193,9 @@
       },
       {
         "id": "mt",
-        "label": "匹配（FPGA）",
+        "label": "立體匹配（FPGA）",
         "kind": "activity",
-        "F": "stereo_ip P_ST：census、128 組 Hamming、9 × 9 聚合、WTA、唯一性、低紋理、左右一致性；0.56 ms（CYCLES − RECT_CYCLES）；II = 1.90 ms",
+        "F": "stereo_ip P_ST：census、128 組 Hamming distance、9 × 9 聚合、WTA、可信度檢查（唯一性、低紋理）、左右一致性檢查；0.56 ms（CYCLES − RECT_CYCLES）；II = 1.90 ms",
         "I": [
           "gl",
           "gr"
@@ -243,7 +243,7 @@
         "id": "ds",
         "label": "距離（ARM）",
         "kind": "activity",
-        "F": "從 DMA 緩衝區讀回校正影像與視差 1.94 ms（推算）；中央區域視差峰值 Z = f × B / d 0.11 ms；交給顯示 thread 1.40 ms",
+        "F": "從 DMA 緩衝區讀回校正後影像與視差圖 1.94 ms（推算）；ROI 視差峰值 Z = f × B / d 0.11 ms；交給顯示 thread 1.40 ms",
         "I": [
           "gl",
           "gr",
