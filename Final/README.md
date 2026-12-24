@@ -154,6 +154,72 @@ Hamming、聚合、WTA 對每個像素重複 128 次，佔一般 C 時間的 93 
 Census 只記錄亮暗關係，左右相機曝光不同時仍可比對。四周 2 個像素無法取完整視窗，視差無效（輸出 0）。
 本專案為稠密（dense）做法，**每個像素都計算並比對特徵碼**；稀疏（sparse）做法只比對數百至數千個特徵點，CPU 即可處理，但只有這些點有深度。
 
+**各步驟公式**（x、y 為像素座標，影像寬 W、高 H，d = 0 ~ 127；C(x, y, d) 即上表的 C(d)，寫出像素位置；[·] 條件成立為 1，否則為 0）
+
+影像校正：校正查表給每個輸出像素原圖左上鄰點 (x0, y0) 與小數 fx、fy（× 16，0 ~ 15），p00、p10、p01、p11 為原圖 (x0, y0)、(x0 + 1, y0)、(x0, y0 + 1)、(x0 + 1, y0 + 1)：
+
+```math
+I(x, y) = \left\lfloor \frac{\big(p_{00}(16 - f_x) + p_{10} f_x\big)(16 - f_y) + \big(p_{01}(16 - f_x) + p_{11} f_x\big) f_y + 128}{256} \right\rfloor
+```
+
+1\. Census 轉換：24 個鄰居 $(i_k, j_k)$ 由上到下、由左到右排列（略過中心），只在 2 ≤ x ≤ W − 3、2 ≤ y ≤ H − 3 計算，其餘為 0：
+
+```math
+C_L(x, y) = \sum_{k=0}^{23} 2^{23-k} \, \big[\, I_L(x + i_k,\ y + j_k) < I_L(x, y) \,\big], \qquad (i_k, j_k) \in \{-2, \dots, 2\}^2 \setminus \{(0, 0)\}
+```
+
+右圖 $C_R$ 同理。
+
+2\. Hamming distance：右圖沒有對應像素，或 d 超過 DLIM 搜尋上限（DLIM ≠ 0）時設為 31，大於任何有效值（最大 24）：
+
+```math
+C(x, y, d) =
+\begin{cases}
+\operatorname{popcount}\big(C_L(x, y) \oplus C_R(x - d, y)\big) & x - d \ge 2 \ \text{and} \ (\mathrm{DLIM} = 0 \ \text{or} \ d \le \mathrm{DLIM}) \\
+31 & \text{otherwise}
+\end{cases}
+```
+
+3\. 9 × 9 聚合：四周 2 個像素（Census 無效）與影像外的 C 視為 0，記為 $C'$；關閉聚合時 A = C：
+
+```math
+A(x, y, d) = \sum_{j=-4}^{4} \sum_{i=-4}^{4} C'(x + i,\ y + j,\ d)
+```
+
+硬體先直向、再橫向滑動加總，每個 d 每個像素只需 8 次加法 + 1 加 1 減（[`rtl/cost_aggr9.vhd`](rtl/cost_aggr9.vhd)）：
+
+```math
+V(x, y, d) = \sum_{j=-4}^{4} C'(x,\ y + j,\ d), \qquad A(x, y, d) = A(x - 1, y, d) + V(x + 4, y, d) - V(x - 5, y, d)
+```
+
+4\. WTA：取 A 最小的 d，同分取較小者：
+
+```math
+d_L(x, y) = \min \Big\{\, d \ :\ A(x, y, d) = \min_{k} A(x, y, k) \,\Big\}
+```
+
+5\. 可信度檢查（唯一性、低紋理）：
+
+```math
+c_1 = A(x, y, d_L), \qquad c_2 = \min_{|d - d_L| \ge 2} A(x, y, d)
+```
+
+```math
+\text{invalid} \iff (c_2 - c_1) \times 64 < c_1 \times U \ \ \text{or} \ \ c_2 - c_1 < X
+```
+
+6\. 左右一致性檢查：右圖 $x_r$ 的視差 $d_R$ 由同一份 A 求得（同分取較小者），左圖指向的右圖位置 $x_r = x - d_L$：
+
+```math
+d_R(x_r, y) = \operatorname*{arg\,min}_{d \,:\, x_r + d \,\le\, W - 3} A(x_r + d,\ y,\ d)
+```
+
+```math
+\text{invalid} \iff d_L = 0 \ \ \text{or} \ \ x_r < 2 \ \ \text{or} \ \ \big|\, d_R(x_r, y) - d_L \,\big| > 1
+```
+
+輸出：任一檢查判定無效，或位於四周 2 個像素時輸出 0，否則輸出 $d_L$；距離 Z = f × B / $d_L$（見 [2.4](#24-距離精度)）。
+
 ### 2.3 匹配品質
 
 | 名詞 | 說明 |
