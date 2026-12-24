@@ -137,7 +137,20 @@ Hamming、cost aggregation、WTA 對每個像素重複 128 次，佔一般 C 時
 | 畫面合成（[`hdmi_out.c`](driver/hdmi_out.c)） | ARM | 左右影像、視差圖、距離文字寫入畫面緩衝區 | 版面常調整，軟體修改容易 |
 | HDMI 輸出 | FPGA | DDR → VDMA → rgb2dvi，800 × 600 @ 60 Hz | 像素時脈固定為 40 MHz，不可中斷 |
 
-### 2.2 演算法
+### 2.2 Breakdown
+
+![系統_Breakdown](Final_diagram/系統_Breakdown.drawio.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_Breakdown.drawio.png)
+
+<details>
+<summary><code>stereo_ip</code> 內部的 Breakdown</summary>
+
+![Breakdown](Final_diagram/Breakdown.drawio.png)
+🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/Breakdown.drawio.png)
+
+</details>
+
+### 2.3 演算法
 
 各步驟只用比較器與加法器，不需乘法器，適合硬體實作 [[5]](#ref-5)。逐位元定義見參考模型 [`model/stereo_golden.py`](model/stereo_golden.py)。
 
@@ -218,9 +231,9 @@ d_R(x_r, y) = \arg\min_{d \,:\, x_r + d \,\le\, W - 3} A(x_r + d,\ y,\ d)
 \text{invalid} \iff d_L = 0 \ \ \text{or} \ \ x_r < 2 \ \ \text{or} \ \ \big|\, d_R(x_r, y) - d_L \,\big| > 1
 ```
 
-輸出：任一檢查判定無效，或位於四周 2 個像素時輸出 0，否則輸出 $d_L$；距離 Z = f × B / $d_L$（見 [2.4](#24-距離解析度與準確度)）。
+輸出：任一檢查判定無效，或位於四周 2 個像素時輸出 0，否則輸出 $d_L$；距離 Z = f × B / $d_L$（見 [2.5](#25-距離解析度與準確度)）。
 
-### 2.3 匹配品質
+### 2.4 匹配品質
 
 | 名詞 | 說明 |
 |---|---|
@@ -238,7 +251,7 @@ d_R(x_r, y) = \arg\min_{d \,:\, x_r + d \,\le\, W - 3} A(x_r + d,\ y,\ d)
 
 候選位置越多越容易配錯，因此場景沒有很近的物體時，可用搜尋上限 DLIM 縮小範圍。其餘錯誤集中在遮蔽區與無紋理區（如白牆）。
 
-### 2.4 距離解析度與準確度
+### 2.5 距離解析度與準確度
 
 | 名詞 | 說明 |
 |---|---|
@@ -260,23 +273,10 @@ d 為整數，解析度為 Z² / (f × B)，有 ±0.5 像素的量化誤差，�
 
 ## 3. 設計（Design）
 
-3.1 ~ 3.5 為整個系統的五張設計圖，各節可展開 `stereo_ip` 內部的設計圖（方塊圖含 cost aggregation 與兩項檢查，其餘為基本架構）。
+3.1 ~ 3.4 為整個系統的四張設計圖（Breakdown 見 [2.2](#22-breakdown)），各節可展開 `stereo_ip` 內部的設計圖（Breakdown、方塊圖含影像校正、cost aggregation 與兩項檢查，其餘為基本架構）。
 圖檔在 [`Final_diagram/`](Final_diagram/)，`*.drawio.png` 可用 draw.io 編輯，AOV 為 [AoV-Studio](https://github.com/AIIAStudents/AoV-Studio) 專案。
 
-### 3.1 Breakdown
-
-![系統_Breakdown](Final_diagram/系統_Breakdown.drawio.png)
-🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/%E7%B3%BB%E7%B5%B1_Breakdown.drawio.png)
-
-<details>
-<summary><code>stereo_ip</code> 內部的 Breakdown</summary>
-
-![Breakdown](Final_diagram/Breakdown.drawio.png)
-🔍 [看大圖](https://raw.githubusercontent.com/shj-F115112128/SOC_Practice/master/Final/Final_diagram/Breakdown.drawio.png)
-
-</details>
-
-### 3.2 方塊圖
+### 3.1 方塊圖
 
 | 名詞 | 說明 |
 |---|---|
@@ -318,7 +318,7 @@ d 為整數，解析度為 Z² / (f × B)，有 ±0.5 像素的量化誤差，�
 
 影像存放於 DDR，PL 只保留 4 列：1280 × 720 一張 7.4 Mbit，超過 XC7Z020 的 BRAM（約 4.9 Mbit）。
 
-### 3.3 FSM
+### 3.2 FSM
 
 主迴圈負責量測，顯示由另一條 thread 執行，顯示較慢時不影響量測。開機時先執行開機自動對齊（ALIGN）。
 `stereo_ip` 每次 START 依 RECT.EN 決定是否先對左右圖做影像校正，兩張共用一個 `rect_unit`，因此依序執行。
@@ -334,7 +334,7 @@ d 為整數，解析度為 Z² / (f × B)，有 ±0.5 像素的量化誤差，�
 
 </details>
 
-### 3.4 Timespec
+### 3.3 Timespec
 
 板子實測時間（開機自動執行的設定）；START、BUSY、irq 的起點為示意。FPGA 一次 START 共 271,000 clk（1.90 ms）：影像校正 1.34 ms、立體匹配與可信度、左右一致性檢查 0.56 ms。
 
@@ -351,7 +351,7 @@ d 為整數，解析度為 Z² / (f × B)，有 ±0.5 像素的量化誤差，�
 
 </details>
 
-### 3.5 AOV
+### 3.4 AOV
 
 | 名詞 | 說明 |
 |---|---|
@@ -393,7 +393,7 @@ L 為板子實測：影像校正左右各取實測 1.34 ms 的一半，讀回時
 左右一致性檢查與 WTA 同拍：右圖像素 x − k 目前的最佳 (Hamming distance, d) 存在 128 級暫存器 R(k)，每個新的 Hamming distance 只需與 R(k − 1) 比較一次，
 收齊 128 個視差後寫入右視差 RAM（4 列）；檢查器再依序取出左視差比對。因此只需執行一次，不必將影像翻轉後再算一次。
 
-### 3.6 暫存器
+### 3.5 暫存器
 
 | 位址 | 名稱 | 存取 | 說明 |
 |---|---|---|---|
@@ -411,7 +411,7 @@ L 為板子實測：影像校正左右各取實測 1.34 ms 的一半，讀回時
 | 0x54 | RECT_CYCLES | R | 效能計數器：影像校正（左右兩張）的 clk 數 |
 | 0x58 | FILT | R / W | bit 5:0 = 唯一性比例 U / 64、bit 27:16 = 低紋理門檻 X（0 = 關閉）、bit 31 = 左右一致性檢查 |
 
-### 3.7 軟體介面
+### 3.6 軟體介面
 
 **驅動程式 `/dev/stereo`**　流程：`open` → `mmap` → 寫入左右圖 → `ioctl(RUN)` → 讀出視差圖（[`stereo_app.c`](driver/stereo_app.c)）。
 
