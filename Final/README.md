@@ -175,7 +175,7 @@ C_L(x, y) = \sum_{k=0}^{23} 2^{23-k} \, \big[\, I_L(x + i_k,\ y + j_k) < I_L(x, 
 ```math
 C(x, y, d) =
 \begin{cases}
-\operatorname{popcount}\big(C_L(x, y) \oplus C_R(x - d, y)\big) & x - d \ge 2 \ \text{and} \ (\mathrm{DLIM} = 0 \ \text{or} \ d \le \mathrm{DLIM}) \\
+\mathrm{popcount}\big(C_L(x, y) \oplus C_R(x - d, y)\big) & x - d \ge 2 \ \text{and} \ (\mathrm{DLIM} = 0 \ \text{or} \ d \le \mathrm{DLIM}) \\
 31 & \text{otherwise}
 \end{cases}
 ```
@@ -211,7 +211,7 @@ c_1 = A(x, y, d_L), \qquad c_2 = \min_{|d - d_L| \ge 2} A(x, y, d)
 6\. 左右一致性檢查：右圖 $x_r$ 的視差 $d_R$ 由同一份 A 求得（同分取較小者），左圖指向的右圖位置 $x_r = x - d_L$：
 
 ```math
-d_R(x_r, y) = \operatorname*{arg\,min}_{d \,:\, x_r + d \,\le\, W - 3} A(x_r + d,\ y,\ d)
+d_R(x_r, y) = \arg\min_{d \,:\, x_r + d \,\le\, W - 3} A(x_r + d,\ y,\ d)
 ```
 
 ```math
