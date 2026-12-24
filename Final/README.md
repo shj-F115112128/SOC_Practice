@@ -9,7 +9,7 @@
 | 視差 d（disparity） | 同一個點在左、右圖的水平位置差，單位為像素；越大表示越近 |
 | D | 每個像素比對的候選位置數，固定為 128，因此 d = 0 ~ 127 |
 | 視差圖（disparity map） | 每個像素的視差組成的影像；本文以紅橘色表示近、藍色表示遠 |
-| 9 × 9 聚合（cost aggregation） | 將周圍 9 × 9 個像素的 Hamming distance 加總後再比較，降低雜訊影響 |
+| 9 × 9 cost aggregation | 將周圍 9 × 9 個像素的 Hamming distance 加總後再比較，降低雜訊影響 |
 | 左右一致性檢查（left-right check） | 分別以左圖、右圖為基準求視差，兩者相差超過 1 者視為無效（輸出 0）；本專案由同一組 Hamming distance 同時求出 |
 | Tsukuba、Teddy、Cones | Middlebury 的三組測試影像：石膏頭像與檯燈、泰迪熊與屋頂模型、彩色圓錐 |
 | 正確視差（ground truth） | 資料集提供的標準答案，用於計算錯誤率 |
@@ -21,7 +21,7 @@
 |---|---|
 | 速度（Teddy 450 × 375，D = 128） | FPGA 1.24 ms；ARM 一般 C 862.9 ms（**約 700 倍**）、ARM NEON 最佳化 127.4 ms（**約 100 倍**） |
 | 正確性 | Tsukuba、Teddy、Cones 上板結果與參考模型**逐像素相同** |
-| 匹配品質（Teddy，D = 128） | 9 × 9 聚合使錯誤像素由 56.1 % 降為 **17.5 %**，處理時間只增加 1 % |
+| 匹配品質（Teddy，D = 128） | 9 × 9 cost aggregation 使錯誤像素由 56.1 % 降為 **17.5 %**，處理時間只增加 1 % |
 | 即時系統 | 兩台 USB 攝影機 320 × 240，FPGA 完成影像校正、立體匹配、可信度檢查與左右一致性檢查（每對 frame 1.9 ms），系統每對 frame 約 33 ms（受攝影機 30 fps 限制），HDMI 顯示視差圖與距離；開機自動執行 |
 | 資源（整個系統，含 HDMI） | LUT 58.9 %、FF 29.2 %、BRAM 72.1 %、DSP 4.1 % |
 
@@ -56,7 +56,7 @@ Teddy 影像 [[2]](#ref-2)，上排為輸入與正確視差，下排為計算結
 
 | 編號 | 項目 | 規格 |
 |---|---|---|
-| F1 | 立體匹配 | 輸入 8-bit 灰階左右影像，輸出每個像素的視差（0 ~ 127）；可開啟 9 × 9 聚合、可信度檢查（唯一性、低紋理）、左右一致性檢查、DLIM 搜尋上限（Disparity Limit / Maximum Disparity） |
+| F1 | 立體匹配 | 輸入 8-bit 灰階左右影像，輸出每個像素的視差（0 ~ 127）；可開啟 9 × 9 cost aggregation、可信度檢查（唯一性、低紋理）、左右一致性檢查、DLIM 搜尋上限（Disparity Limit / Maximum Disparity） |
 | F1a | 影像校正 | 硬體依校正查表對未校正的左右影像做影像校正（雙線性內插），再進行立體匹配 |
 | F2 | AXI Master | 硬體自行從 DDR 讀取左右影像、寫回視差圖 |
 | F3 | AXI Slave | CPU 設定位址與寬高、啟動、讀取狀態；完成或錯誤時發出中斷 |
@@ -68,7 +68,7 @@ Teddy 影像 [[2]](#ref-2)，上排為輸入與正確視差，下排為計算結
 | P2 | 處理速度 | ≤ 1.05 clk / 像素 |
 | P3 | 時脈 | 150 MHz，最差時序餘裕（worst negative slack, WNS）≥ 0 |
 | P4 | 即時性 | 640 × 360、30 fps：每對 frame ≤ 33 ms |
-| P5 | 影像大小 | 寬 5 ~ 1280、高 ≥ 5 像素，執行時設定，一張最多 1 MB；開啟聚合時寬 ≤ 512，影像校正時寬 ≤ 640 且為 8 的倍數，左右一致性檢查時寬 ≥ 192 |
+| P5 | 影像大小 | 寬 5 ~ 1280、高 ≥ 5 像素，執行時設定，一張最多 1 MB；開啟 cost aggregation 時寬 ≤ 512，影像校正時寬 ≤ 640 且為 8 的倍數，左右一致性檢查時寬 ≥ 192 |
 | P6 | 距離精度 | 0.4 ~ 2 m 誤差 ≤ 2 %（目標） |
 
 ### 1.3 介面
@@ -90,8 +90,8 @@ Teddy 影像 [[2]](#ref-2)，上排為輸入與正確視差，下排為計算結
 |---|---|
 | Census 特徵碼 | 將像素與周圍 24 個鄰居比較亮暗，得到的 24-bit 編碼 |
 | Hamming distance | 左右兩個特徵碼中不同的位元數，即本專案的匹配代價（cost），越小越相似 |
-| C(d) | 視差為 d 時的 Hamming distance：左圖 (x, y) 與右圖 (x − d, y) 特徵碼比較，d = 0 ~ 127；開啟 9 × 9 聚合時為周圍 81 個像素的加總 |
-| WTA（winner-take-all） | 從 128 個候選位置中選出 Hamming distance（開啟聚合時為 9 × 9 加總）最小者 |
+| C(d) | 視差為 d 時的 Hamming distance：左圖 (x, y) 與右圖 (x − d, y) 特徵碼比較，d = 0 ~ 127；開啟 9 × 9 cost aggregation 時為周圍 81 個像素的加總 |
+| WTA（winner-take-all） | 從 128 個候選位置中選出 Hamming distance（開啟 cost aggregation 時為 9 × 9 加總）最小者 |
 | ROI（Region of Interest） | 畫面中央的方框（影像寬、高各 1/4），距離只由框內的視差計算 |
 | V4L2 | Linux 的影像擷取介面 |
 | VDMA、rgb2dvi | 從 DDR 連續讀出畫面的 IP、將 RGB 轉為 HDMI 訊號（TMDS）的 IP |
@@ -104,15 +104,15 @@ Teddy 影像 [[2]](#ref-2)，上排為輸入與正確視差，下排為計算結
 |---|---|---|---|
 | Census | 126.5 ms（7.1 %） | 12.2 ms（2.4 %） | `census5x5` ×2 |
 | Hamming | 700.8 ms（39.3 %） | 49.5 ms（9.6 %） | `hamming24` ×128 |
-| 9 × 9 聚合 | 746.3 ms（41.9 %） | 329.0 ms（64.0 %） | `cost_aggr9` |
+| 9 × 9 cost aggregation | 746.3 ms（41.9 %） | 329.0 ms（64.0 %） | `cost_aggr9` |
 | WTA | 209.1 ms（11.7 %） | 123.3 ms（24.0 %） | `wta` |
 | 合計 | 1,782.6 ms | 513.9 ms | **1.20 ms**（1,485 倍、428 倍） |
-| 合計（不聚合） | 996.7 ms | 127.4 ms | **1.19 ms**（838 倍、107 倍） |
+| 合計（no aggregation） | 996.7 ms | 127.4 ms | **1.19 ms**（838 倍、107 倍） |
 
-Hamming、聚合、WTA 對每個像素重複 128 次，佔一般 C 時間的 93 %，是主要加速對象；硬體將 128 份平行展開，四個步驟以管線同時進行。
-（為分開計時，本程式先把 Hamming distance 寫入記憶體，不聚合時比邊算邊比較的 `stereo_app -s`（862.9 ms）慢。）
+Hamming、cost aggregation、WTA 對每個像素重複 128 次，佔一般 C 時間的 93 %，是主要加速對象；硬體將 128 份平行展開，四個步驟以管線同時進行。
+（為分開計時，本程式先把 Hamming distance 寫入記憶體，no aggregation 時比邊算邊比較的 `stereo_app -s`（862.9 ms）慢。）
 
-**Profiling：整個系統**　320 × 240、一對 frame（開機自動執行的設定：影像校正、9 × 9 聚合、可信度檢查、左右一致性檢查）：
+**Profiling：整個系統**　320 × 240、一對 frame（開機自動執行的設定：影像校正、9 × 9 cost aggregation、可信度檢查、左右一致性檢查）：
 
 | 步驟 | 匹配用一般 C | 匹配用 NEON | 本專案 | 本專案的執行者 |
 |---|---|---|---|---|
@@ -132,7 +132,7 @@ Hamming、聚合、WTA 對每個像素重複 128 次，佔一般 C 時間的 93 
 | 擷取、配對、取亮度 | ARM | 依時間戳配對，相差超過半個畫格週期即不採用；YUYV 取 Y | 需要 USB 與 V4L2 驅動程式，流程控制多、運算少 |
 | 開機自動對齊（[`autoalign.c`](driver/autoalign.c)） | ARM | 角點 + 區塊比對量測左右列差，RANSAC 擬合後修正右圖的校正查表 | 只在開機時執行一次，流程複雜、不需即時 |
 | 影像校正 | **FPGA（`rect_unit`）** | 依相機校正 [[9]](#ref-9) 產生的校正查表（[`calib/`](calib/)），雙線性內插，每 clk 一個像素 | 每像素固定 4 點內插，原本佔 ARM 8.6 ms |
-| 立體匹配（含 9 × 9 聚合、可信度檢查、左右一致性檢查） | **FPGA（`stereo_core`）** | 一次執行同時求左、右基準視差並檢查 | 每像素重複 128 次、規則固定、只用整數加法與比較，可完全平行 |
+| 立體匹配（含 9 × 9 cost aggregation、可信度檢查、左右一致性檢查） | **FPGA（`stereo_core`）** | 一次執行同時求左、右基準視差並檢查 | 每像素重複 128 次、規則固定、只用整數加法與比較，可完全平行 |
 | 距離 | ARM | 取 ROI 內視差的主要峰值換算 Z | 運算量小 |
 | 畫面合成（[`hdmi_out.c`](driver/hdmi_out.c)） | ARM | 左右影像、視差圖、距離文字寫入畫面緩衝區 | 版面常調整，軟體修改容易 |
 | HDMI 輸出 | FPGA | DDR → VDMA → rgb2dvi，800 × 600 @ 60 Hz | 像素時脈固定為 40 MHz，不可中斷 |
@@ -145,8 +145,8 @@ Hamming、聚合、WTA 對每個像素重複 128 次，佔一般 C 時間的 93 
 |---|---|---|
 | 1. Census 轉換 [[3]](#ref-3) | 5 × 5 視窗的 24 個鄰居依序與中心比較，較暗記 1，否則記 0 | 中心 100，第一列 90、120、100、80、130 → 1 0 0 1 0 |
 | 2. Hamming distance | C(d) = 左圖 (x, y) 與右圖 (x − d, y) 特徵碼的 Hamming distance，d = 0 ~ 127 | 0x926912 XOR 0x926B12 = 0x000200 → C(d) = 1 |
-| 3. 9 × 9 聚合（可開關） | 對每個 d，加總周圍 9 × 9 個像素的 C(d) | 81 個 Hamming distance 相加，雜訊互相抵消 |
-| 4. WTA | 取 C(d)（開啟聚合時為 9 × 9 加總）最小的 d，同分取較小者 | d = 0 ~ 7 的 C(d) 為 12、10、7、1、6、1、9、11 → d = 3 |
+| 3. 9 × 9 cost aggregation（可開關） | 對每個 d，加總周圍 9 × 9 個像素的 C(d) | 81 個 Hamming distance 相加，雜訊互相抵消 |
+| 4. WTA | 取 C(d)（開啟 cost aggregation 時為 9 × 9 加總）最小的 d，同分取較小者 | d = 0 ~ 7 的 C(d) 為 12、10、7、1、6、1、9、11 → d = 3 |
 | 5. 可信度檢查（可開關） | c1 = 最小的 C(d)，c2 = 與最佳 d 相差 ≥ 2 的 d 中最小的 C(d)；唯一性：(c2 − c1) × 64 < c1 × U，低紋理：c2 − c1 < X，任一成立即無效（輸出 0） | 上例最小為 d = 3（c1 = 1）；排除 d = 3 及相鄰的 d = 2、4 後，最小為 d = 5（c2 = 1）。c2 − c1 = 0，兩個不相鄰的位置一樣好，無法判斷 → 無效（輸出 0） |
 | 6. 左右一致性檢查（可開關） | 左圖 x 求得視差 dL，指向右圖 x − dL；再由右圖該點反向找左圖，得到視差 dR（重用已算的 Hamming distance，不需另外計算）。dL 與 dR 相差 > 1 表示兩邊答案不一致（多為遮擋或誤配）→ 無效（輸出 0） | 左圖 x = 100、dL = 20 → 右圖 80；右圖 80 的 dR = 20 或 19 → 保留；dR = 35 → 無效 |
 
@@ -180,7 +180,7 @@ C(x, y, d) =
 \end{cases}
 ```
 
-3\. 9 × 9 聚合：四周 2 個像素（Census 無效）與影像外的 C 視為 0，記為 $C'$；關閉聚合時 A = C：
+3\. 9 × 9 cost aggregation：四周 2 個像素（Census 無效）與影像外的 C 視為 0，記為 $C'$；關閉 cost aggregation 時 A = C：
 
 ```math
 A(x, y, d) = \sum_{j=-4}^{4} \sum_{i=-4}^{4} C'(x + i,\ y + j,\ d)
@@ -228,7 +228,7 @@ d_R(x_r, y) = \arg\min_{d \,:\, x_r + d \,\le\, W - 3} A(x_r + d,\ y,\ d)
 | 遮蔽區（occlusion） | 只有一台相機看得到的區域，沒有對應點可找 |
 | Middlebury | 公開的立體視覺資料集，提供左右影像與正確視差 [[1]](#ref-1)[[2]](#ref-2) |
 
-錯誤像素比例（越低越好），每格為「不聚合 → 9 × 9 聚合」：
+錯誤像素比例（越低越好），每格為「no aggregation → 9 × 9 cost aggregation」：
 
 | 影像 | 較小的 D | D = 128 |
 |---|---|---|
@@ -258,7 +258,7 @@ d 為整數，有 ±0.5 像素的量化誤差，造成距離誤差 ΔZ ≈ 0.5 �
 
 ## 3. 設計（Design）
 
-3.1 ~ 3.5 為整個系統的五張設計圖，各節可展開 `stereo_ip` 內部的設計圖（基本架構，不含 9 × 9 聚合）。
+3.1 ~ 3.5 為整個系統的五張設計圖，各節可展開 `stereo_ip` 內部的設計圖（方塊圖含 cost aggregation 與兩項檢查，其餘為基本架構）。
 圖檔在 [`Final_diagram/`](Final_diagram/)，`*.drawio.png` 可用 draw.io 編輯，AOV 為 [AoV-Studio](https://github.com/AIIAStudents/AoV-Studio) 專案。
 
 ### 3.1 Breakdown
@@ -372,7 +372,7 @@ L 為板子實測：影像校正左右各取實測 1.34 ms 的一半，讀回時
 
 </details>
 
-運算核心（`stereo_core`）管線（不聚合 17 clk、開啟聚合 23 clk）：
+運算核心（`stereo_core`）管線（no aggregation 17 clk、開啟 cost aggregation 23 clk）：
 
 | 管線級 | 延遲 |
 |---|---|
@@ -403,7 +403,7 @@ L 為板子實測：影像校正左右各取實測 1.34 ms 的一半，讀回時
 | 0x1C / 0x20 | WIDTH / HEIGHT | R / W | 影像寬、高；不合規格時回報 CFG_ERR，不啟動 |
 | 0x24 | PARAM | R | bit 15:0 = D、bit 31:16 = 最大寬度 |
 | 0x28 ~ 0x38 | CYCLES、RD_BURSTS、WR_BURSTS、IN_WAIT、OUT_BLOCKED | R | 效能計數器：總 clk 數、讀 / 寫 burst 數、等待輸入 / 輸出受阻的 clk 數 |
-| 0x3C | AGG | R / W | bit 16 = 開啟聚合、bit 30:24 = 搜尋上限 DLIM（0 = 不限制）；唯讀：bit 23:20 = 視窗 9、bit 15:0 = 聚合最大寬度 512 |
+| 0x3C | AGG | R / W | bit 16 = 開啟 cost aggregation、bit 30:24 = 搜尋上限 DLIM（0 = 不限制）；唯讀：bit 23:20 = 視窗 9、bit 15:0 = cost aggregation 最大寬度 512 |
 | 0x40 | RECT | R / W | bit 0 EN = 先做影像校正再立體匹配、bit 1 MIRROR = 影像校正後左右翻轉；唯讀：bit 15:8 = 列快取 64、bit 31:16 = 校正最大寬度 640 |
 | 0x44 ~ 0x50 | RAW_L / RAW_R / MAP_L / MAP_R | R / W | 未校正左右圖、左右校正查表起始位址；校正後的影像寫到 SRC_L、SRC_R |
 | 0x54 | RECT_CYCLES | R | 效能計數器：影像校正（左右兩張）的 clk 數 |
@@ -419,7 +419,7 @@ L 為板子實測：影像校正左右各取實測 1.34 ms 的一半，讀回時
 | `ioctl(STEREO_IOC_INFO)` | 查詢 D、最大寬度、緩衝區大小 |
 | `ioctl(STEREO_IOC_RUN)` | 輸入寬、高、逾時；啟動後睡眠，由中斷喚醒，回傳狀態與效能計數器。參數錯誤回 `EINVAL`，逾時回 `ETIMEDOUT` |
 
-9 × 9 聚合、搜尋上限 DLIM、可信度檢查與左右一致性檢查由應用程式直接寫 AGG、FILT 暫存器（[`stereo_agg.h`](driver/stereo_agg.h)），影像校正寫 RECT 與校正查表位址（[`stereo_rect.h`](driver/stereo_rect.h)）。
+9 × 9 cost aggregation、搜尋上限 DLIM、可信度檢查與左右一致性檢查由應用程式直接寫 AGG、FILT 暫存器（[`stereo_agg.h`](driver/stereo_agg.h)），影像校正寫 RECT 與校正查表位址（[`stereo_rect.h`](driver/stereo_rect.h)）。
 
 **HDMI 畫面上方的數值**
 
@@ -471,14 +471,14 @@ python sw/run_board.py <build> teddy --com COM4
 # Linux（板子上）
 insmod stereo.ko
 ./stereo_app run teddy_L.bin teddy_R.bin out.bin -w 450 -h 375 -e teddy_d128_exp.bin -n 2 -s
-./stereo_prof teddy_L.bin teddy_R.bin -w 450 -h 375 -A -N          # 軟體 profiling（-A 聚合、-N NEON）
+./stereo_prof teddy_L.bin teddy_R.bin -w 450 -h 375 -A -N          # 軟體 profiling（-A cost aggregation、-N NEON）
 insmod videobuf2-vmalloc.ko; insmod uvcvideo.ko
 ./cam_stream -d /dev/video0 -w 640 -h 360 -f 30 -n 300 -x
 
 # 雙攝影機 + HDMI（需含 HDMI 的 bitstream；rgb2dvi 取自 Digilent vivado-library v2018.2-1）
 vivado -mode batch -source vivado/build_bd_hdmi.tcl -tclargs <build> 150 <vivado-library>
 python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      # 相機校正，產生校正查表 rect.bin
-./stereo_cam -L 0012 -m rect.bin -H -C -A -S 32 -G 10            # 板子上：HDMI、左右一致性檢查、9 × 9 聚合、開機自動對齊
+./stereo_cam -L 0012 -m rect.bin -H -C -A -S 32 -G 10            # 板子上：HDMI、左右一致性檢查、9 × 9 cost aggregation、開機自動對齊
 # 開機自動執行：將 boot/autostart.sh、stereo_lr.bin、*.ko、stereo_cam、rect.bin 放在 SD 卡 stereo/ 資料夾
 ```
 
@@ -496,7 +496,7 @@ python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      #
 
 | 規格 | 驗證方法 | 量測值 | 結果 |
 |---|---|---|---|
-| F1、P1 正確性 | 模擬、bare-metal、Linux，與參考模型比對 | 三張影像，開啟與關閉聚合皆 0 像素不同；可信度檢查、左右一致性檢查於模擬逐像素相同 | PASS |
+| F1、P1 正確性 | 模擬、bare-metal、Linux，與參考模型比對 | 三張影像，開啟與關閉 cost aggregation 皆 0 像素不同；可信度檢查、左右一致性檢查於模擬逐像素相同 | PASS |
 | F1a 影像校正 | 模擬與參考模型比對；板子上與 ARM 影像校正逐對比對（`-V`） | 0 像素不同 | PASS |
 | F2 AXI Master | 記憶體加入延遲與 20 % 隨機空拍 | 逐 byte 相同，未寫到範圍外 | PASS |
 | F3 AXI Slave、中斷 | 暫存器 testbench、上板錯誤路徑 | 錯誤設定回報 CFG_ERR，且可恢復執行 | PASS |
@@ -504,9 +504,9 @@ python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      #
 | F5 攝影機輸入 | 單台 640 × 360（`cam_stream`）、雙台 320 × 240（`stereo_cam`） | 單台 29.8 fps、雙台每對 frame 約 33 ms | PASS |
 | F6 距離輸出 | HDMI 顯示 | 可顯示，準確度見 P6 | 功能完成 |
 | F7 開機自動執行 | 板子上電，不接序列埠 | 開機自動對齊後開始 HDMI 顯示 | PASS |
-| P2 處理速度 | 上板效能計數器 | 不聚合 1.006 ~ 1.008、聚合 1.017 ~ 1.023 clk / 像素 | PASS |
+| P2 處理速度 | 上板效能計數器 | no aggregation 1.006 ~ 1.008、cost aggregation 1.017 ~ 1.023 clk / 像素 | PASS |
 | P3 時脈 | 佈局繞線後時序（目標 150 MHz） | 整個系統 WNS +0.131 ns；PS PLL 整數除頻，實際時脈 142.857 MHz | PASS |
-| P4 即時性 | 640 × 360 硬體時間 | 1.68 ms（不聚合） | PASS |
+| P4 即時性 | 640 × 360 硬體時間 | 1.68 ms（no aggregation） | PASS |
 | P5 影像大小 | 不同寬高、非法寬高 | 40 × 24 ~ 640 × 360 正確；WIDTH = 4 回報 CFG_ERR | PASS（已測範圍） |
 | P6 距離精度 | 捲尺實測 0.5、1、2 m | — | 待測 |
 
@@ -518,12 +518,12 @@ python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      #
 |---|---|---|---|---|
 | `run_units.bat` | `census5x5`、`hamming24`、`wta` | 各 2000 組參考模型向量 | 5 | PASS |
 | `run_pingpong.bat` | `pingpong_buf` | 讀寫兩端隨機停頓，BANK = 1、2、16、64 | 4 | PASS |
-| `run_regs.bat` | `stereo_regs` | 讀寫、W1C、中斷遮罩、錯誤設定、聚合設定 | 1 | PASS |
+| `run_regs.bat` | `stereo_regs` | 讀寫、W1C、中斷遮罩、錯誤設定、cost aggregation 設定 | 1 | PASS |
 | `run_reader.bat` | `ddr_reader` | burst 長度 8 ~ 64、20 % 隨機空拍 | 5 | PASS |
 | `run_writer.bat` | `ddr_writer` | burst 長度 8 ~ 64、20 % 隨機空拍、最後 word 不足 8 byte | 4 | PASS |
 | `run_core.bat` | `stereo_core` | Tsukuba、Teddy、Cones 整張影像，隨機空拍與輸出停頓 | 5 | 逐像素相同 |
-| `run_aggr.bat` | `stereo_core` + 9 × 9 聚合、可信度檢查、左右一致性檢查 | 同上，Cones 另設 DLIM = 47；Teddy、Tsukuba 加唯一性、低紋理、左右一致性檢查 | 8 | 逐像素相同 |
-| `run_ip.bat` | `stereo_ip` | AXI 記憶體模型，Tsukuba、Teddy、Teddy + 聚合（DLIM = 63）、+ 可信度檢查、+ 左右一致性檢查，每組連跑 2 次 | 6 | 逐像素相同 |
+| `run_aggr.bat` | `stereo_core` + 9 × 9 cost aggregation、可信度檢查、左右一致性檢查 | 同上，Cones 另設 DLIM = 47；Teddy、Tsukuba 加唯一性、低紋理、左右一致性檢查 | 8 | 逐像素相同 |
+| `run_ip.bat` | `stereo_ip` | AXI 記憶體模型，Tsukuba、Teddy、Teddy + cost aggregation（DLIM = 63）、+ 可信度檢查、+ 左右一致性檢查，每組連跑 2 次 | 6 | 逐像素相同 |
 | `run_rect.bat` | `stereo_ip` 影像校正模式 | 未校正影像 + 校正查表 → 校正後影像與視差圖；一般、MIRROR、不做影像校正連跑，20 % 隨機空拍、列快取接近滿 | 3 | 逐像素相同 |
 
 在 `ddr_writer`、`stereo_regs` 中逐一植入 12 種錯誤，testbench 全部測出，確認測試有效（突變測試，mutation testing）。
@@ -536,7 +536,7 @@ python calib/stereo_calib.py <校正照片資料夾> -o <輸出資料夾>      #
 
 D = 128，結果皆與參考模型 0 像素不同：
 
-| 影像 | 不聚合 | 9 × 9 聚合 |
+| 影像 | no aggregation | 9 × 9 cost aggregation |
 |---|---|---|
 | Tsukuba 384 × 288 | 111,559 clk，0.78 ms | 113,104 clk，0.79 ms |
 | Teddy 450 × 375 | 169,831 clk，1.19 ms | 171,644 clk，1.20 ms |
@@ -546,12 +546,12 @@ D = 128，結果皆與參考模型 0 像素不同：
 
 | 設定 | 孤立雜點 | 有效像素比例（左右一致性檢查） |
 |---|---|---|
-| 不聚合 | 57.0 % | 42 % |
-| 9 × 9 聚合，DLIM = 48 | 7.5 % | 70 % |
+| no aggregation | 57.0 % | 42 % |
+| 9 × 9 cost aggregation，DLIM = 48 | 7.5 % | 70 % |
 
 顯示處理（`-E`）：前後兩次擷取顏色明顯改變的像素，由未加時間濾波的 7 ~ 8 % 降為 0.8 %；輸出與 Python 參考模型逐像素相同。
 
-開機自動執行的設定（FPGA 影像校正 + 9 × 9 聚合 + 可信度檢查 + 左右一致性檢查）：每對 frame FPGA 271,000 clk（影像校正 1.34 ms、立體匹配與檢查 0.56 ms），
+開機自動執行的設定（FPGA 影像校正 + 9 × 9 cost aggregation + 可信度檢查 + 左右一致性檢查）：每對 frame FPGA 271,000 clk（影像校正 1.34 ms、立體匹配與檢查 0.56 ms），
 FPGA 與 ARM 的影像校正逐像素相同，系統每對 frame 約 33 ms，有效像素比例約 54 %。
 
 ### 5.4 功耗、效能、面積（PPA）
@@ -560,12 +560,12 @@ FPGA 與 ARM 的影像校正逐像素相同，系統每對 frame 約 33 ms，有
 
 | 項目 | 數值 |
 |---|---|
-| 運算管線延遲 | 17 clk（119 ns）；開啟聚合 23 clk，另需等待 4 列 + 4 像素 |
+| 運算管線延遲 | 17 clk（119 ns）；開啟 cost aggregation 23 clk，另需等待 4 列 + 4 像素 |
 | 吞吐量 | 立體匹配每 clk 1 個像素；影像校正每 clk 1 個像素（左右依序） |
-| 每對 frame 延遲 | 320 × 240（影像校正 + 9 × 9 聚合 + 可信度與左右一致性檢查）：1.90 ms；Teddy 450 × 375（聚合）：1.20 ms |
+| 每對 frame 延遲 | 320 × 240（影像校正 + 9 × 9 cost aggregation + 可信度與左右一致性檢查）：1.90 ms；Teddy 450 × 375（cost aggregation）：1.20 ms |
 | 系統延遲：取得一對 frame → 距離 | 約 5.8 ms（取亮度 1.8 + FPGA 1.9 + 讀回與距離 2.1）；主迴圈每對 frame 7.1 ms |
 
-**面積：各模組**（整個系統佈局繞線後，影像校正 + 9 × 9 聚合 + 可信度與左右一致性檢查、D = 128）
+**面積：各模組**（整個系統佈局繞線後，影像校正 + 9 × 9 cost aggregation + 可信度與左右一致性檢查、D = 128）
 
 | 模組 | LUT | FF | BRAM（36 Kb） | DSP |
 |---|---|---|---|---|
@@ -582,13 +582,13 @@ FPGA 與 ARM 的影像校正逐像素相同，系統每對 frame 約 33 ms，有
 
 | 種類 | 用量 | 用途 |
 |---|---|---|
-| FF | 31,042 個 | 管線暫存器、5 × 5 視窗、128 級特徵碼延遲線、聚合累加器、右視差暫存器 R(k) |
-| BRAM | 101 個（3,636 Kb） | `stereo_core` 77.5 個（9 × 9 聚合的 8 列 Hamming distance、line buffer、右視差 RAM、FIFO）、影像校正列快取 16 個、PingPong 3 個、HDMI 4.5 個 |
+| FF | 31,042 個 | 管線暫存器、5 × 5 視窗、128 級特徵碼延遲線、cost aggregation 累加器、右視差暫存器 R(k) |
+| BRAM | 101 個（3,636 Kb） | `stereo_core` 77.5 個（9 × 9 cost aggregation 的 8 列 Hamming distance、line buffer、右視差 RAM、FIFO）、影像校正列快取 16 個、PingPong 3 個、HDMI 4.5 個 |
 | DDR | DMA 緩衝區 3 MB + 畫面緩衝區 1.44 MB | 左圖、右圖、視差圖各 1 MB（未校正影像與校正查表放在左右圖緩衝區的後段）；HDMI 800 × 600 × 24 bit |
 
-**不同設定的比較**　前兩欄為不含聚合、單獨佈局繞線（150 MHz），後兩欄為整個系統內（142.857 MHz）。括號為 XC7Z020 使用率：
+**不同設定的比較**　前兩欄為不含 cost aggregation、單獨佈局繞線（150 MHz），後兩欄為整個系統內（142.857 MHz）。括號為 XC7Z020 使用率：
 
-| 項目 | 運算核心 D = 64 | 運算核心 D = 128 | `stereo_ip`（影像校正 + 聚合 + 檢查） | 整個系統（含 HDMI） |
+| 項目 | 運算核心 D = 64 | 運算核心 D = 128 | `stereo_ip`（影像校正 + cost aggregation + 檢查） | 整個系統（含 HDMI） |
 |---|---|---|---|---|
 | WNS | +0.177 ns | +0.101 ns | — | +0.131 ns |
 | LUT | 4,296（8.1 %） | 8,873（16.7 %） | 28,831（54.2 %） | 31,354（58.9 %） |
@@ -597,7 +597,7 @@ FPGA 與 ARM 的影像校正逐像素相同，系統每對 frame 約 33 ms，有
 | DSP | 0 | 0 | 9 | 9（4.1 %） |
 | 動態功耗（Vivado 估計） | 0.032 W | 0.048 W | 0.971 W | 2.739 W（其中 PS 1.413 W） |
 
-D 加倍時 LUT、FF 約加倍，BRAM 與處理速度不變；聚合是 BRAM 用量最大的部分，影像校正列快取次之。
+D 加倍時 LUT、FF 約加倍，BRAM 與處理速度不變；cost aggregation 是 BRAM 用量最大的部分，影像校正列快取次之。
 
 <details>
 <summary>Vivado 報告原圖（整個系統，佈局繞線後）</summary>

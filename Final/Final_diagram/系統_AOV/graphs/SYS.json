@@ -195,7 +195,7 @@
         "id": "mt",
         "label": "立體匹配（FPGA）",
         "kind": "activity",
-        "F": "stereo_ip P_ST：census、128 組 Hamming distance、9 × 9 聚合、WTA、可信度檢查（唯一性、低紋理）、左右一致性檢查；0.56 ms（CYCLES − RECT_CYCLES）；II = 1.90 ms",
+        "F": "stereo_ip P_ST：census、128 組 Hamming distance、9 × 9 cost aggregation、WTA、可信度檢查（唯一性、低紋理）、左右一致性檢查；0.56 ms（CYCLES − RECT_CYCLES）；II = 1.90 ms",
         "I": [
           "gl",
           "gr"
